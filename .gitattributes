@@ -1,0 +1,4 @@
+# Store text with LF line endings so diffs stay clean across Windows, macOS and Linux.
+* text=auto eol=lf
+*.pdf binary
+*.png binary
