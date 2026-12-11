@@ -266,6 +266,9 @@ def test_search_filter_sort(client, world):
     # 6 on hand: HIGH takes 5, MED gets 1 of 3, LOW gets none. Both are short and unpromisable.
     assert set(numbers(exception_type="UNPROMISABLE")) == {"A-100", "A-101"}
     assert numbers(sort="-risk")[:2] == ["A-101", "A-100"]  # same severity; MED outweighs LOW
+    # Planned location: the confirmed orders plan at NJ (the only stock); the draft has no plan yet.
+    assert numbers(location_id=NJ, sort="order_number") == ["A-100", "A-101", "B-200"]
+    assert numbers(location_id=TX) == []
     page = client.get(f"{API}/orders", params={"limit": 2, "offset": 2, "sort": "order_number"}).json()
     assert (page["total"], [o["order_number"] for o in page["items"]]) == (4, ["B-200", "B-201"])
 

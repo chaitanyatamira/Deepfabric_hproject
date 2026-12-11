@@ -5,7 +5,7 @@ import { LoginPage } from './features/auth/LoginPage'
 import { AiInteractionPage, AiPage } from './pages/AiPage'
 import { AuditPage } from './pages/AuditPage'
 import { ExceptionsPage } from './pages/ExceptionsPage'
-import { LocationsPage } from './pages/LocationsPage'
+import { LocationDetailPage, LocationsPage } from './pages/LocationsPage'
 import { NewOrderPage } from './pages/NewOrderPage'
 import { OrderDetailPage } from './pages/OrderDetailPage'
 import { OrdersPage } from './pages/OrdersPage'
@@ -26,6 +26,7 @@ export function App() {
         <Route path="supply" element={<SupplyPage />} />
         <Route path="skus" element={<SkusPage />} />
         <Route path="skus/:id" element={<SkuDetailPage />} />
+        <Route path="locations/:id" element={<LocationDetailPage />} />
         <Route path="locations" element={<LocationsPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="ai" element={<AiPage />} />

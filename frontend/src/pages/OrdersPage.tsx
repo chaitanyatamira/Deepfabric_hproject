@@ -29,6 +29,7 @@ export function useOrderFilters() {
     priority: sp.getAll('priority') as Priority[],
     exception_type: sp.getAll('exception_type') as ExceptionType[],
     sku_id: sp.get('sku_id') ? Number(sp.get('sku_id')) : undefined,
+    location_id: sp.get('location_id') ? Number(sp.get('location_id')) : undefined,
     promised_from: sp.get('promised_from') ?? undefined,
     promised_to: sp.get('promised_to') ?? undefined,
     sort: sp.get('sort') ?? '-risk',
@@ -98,7 +99,7 @@ export function OrdersPage() {
   }, [q])
 
   const anyFilter =
-    !!args.q || !!args.sku_id || !!args.status?.length || !!args.priority?.length || !!args.exception_type?.length || !!args.promised_from || !!args.promised_to
+    !!args.q || !!args.sku_id || !!args.location_id ||!!args.status?.length || !!args.priority?.length || !!args.exception_type?.length || !!args.promised_from || !!args.promised_to
 
   return (
     <div className="page">
@@ -157,7 +158,7 @@ export function OrdersPage() {
             className="btn btn-small"
             onClick={() => {
               setQ('')
-              update({ q: undefined, sku_id: undefined, status: [], priority: [], exception_type: [], promised_from: undefined, promised_to: undefined })
+              update({ q: undefined, sku_id: undefined, location_id: undefined, status: [], priority: [], exception_type: [], promised_from: undefined, promised_to: undefined })
             }}
           >
             Clear filters

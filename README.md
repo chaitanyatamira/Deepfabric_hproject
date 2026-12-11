@@ -75,7 +75,7 @@ is ignored by git, so it is the place for API keys. Real environment variables w
 
 ```bash
 cd backend  && .venv\Scripts\python -m pytest     # 582 tests: engine unit tests + integration against MySQL
-cd frontend && npm test                           # 24 component tests (Vitest + Testing Library)
+cd frontend && npm test                           # 26 component tests (Vitest + Testing Library)
 cd frontend && npm run build                      # type-check + production build
 ```
 
@@ -155,6 +155,28 @@ The full description is in [docs/SCHEMA.md](docs/SCHEMA.md).
 
 All timestamps are stored as UTC; business dates (`promised_date`, `requested_ship_date`) are
 calendar dates in the location's timezone.
+
+### Migrations approach
+
+| Revision | Tables |
+|---|---|
+| `0001_catalog` | users, locations, customers, skus |
+| `0002_supply` | inventory_balances, inventory_ledger, receipts, receipt_history |
+| `0003_orders_and_allocation` | orders, order_lines, shipments, allocations |
+| `0004_exceptions_audit_ai` | exceptions, audit_log, idempotency_keys, ai_interactions |
+
+- **Alembic, written by hand.** There is no autogenerate, so each migration reads like a spec and can
+  use MySQL features directly: CHECK constraints, ENUMs, and the generated `open_key` column behind
+  "one open exception per line and type".
+- **Self-contained.** Migrations never import app code, so later model changes can't break old revisions.
+- **One transaction per revision.** MySQL DDL commits on its own, so small revisions keep `alembic_version`
+  accurate if a step fails. Every revision has a `downgrade()`.
+- **UTC sessions.** Migrations run with `time_zone = '+00:00'`, the same as the app.
+- **Checked by tests.** The test suite builds its database with `alembic upgrade head`, and
+  `test_models_match_schema` fails if an ORM model and the migrated table differ by a column.
+- **Changing the schema:** add `backend/migrations/versions/0005_<name>.py` with
+  `down_revision = "0004_exceptions_audit_ai"`, update `app/db/models.py`, run `alembic upgrade head`,
+  and re-render [docs/schema.sql](docs/schema.sql) with `alembic upgrade head --sql`.
 
 ---
 
@@ -256,6 +278,31 @@ the document stays accurate.
 ships from one location (the engine doesn't split it across warehouses); supply is consumed
 earliest-first without netting by requested date; calendar days only, with no holidays or carrier
 transit time; no ship-complete flag on orders.
+
+## Next steps if more time
+
+**Product**
+
+1. **The other two AI features:** a customer communication draft (with saved "sent message" records)
+   and SKU shortage insights. Both fit the same proposal-and-audit pattern as the existing two.
+2. **Split a line across locations** when no single warehouse can cover it, instead of leaving the
+   rest short (RULES §13).
+3. **Allocate by need date:** let an urgent low-priority line go ahead of a high-priority line that
+   isn't due for weeks.
+4. **Business calendars:** working days, holidays and carrier transit time per location.
+5. **Risk score review:** today an unpromisable HIGH line can rank below a late MED line; weight
+   "cannot promise" above lateness.
+6. **Ship-complete orders**, promised on the date the last line can ship.
+
+**Engineering**
+
+1. **Real authentication** (OIDC) with roles, for example planners act and support staff only read.
+2. **Recompute through a queue** that merges repeated recomputes of the same SKU, for when write volume grows.
+3. **Run the replan as a separate scheduled worker** instead of a thread in the API process.
+4. **Live updates** over server-sent events, so open pages refresh when someone else changes a plan.
+5. **End-to-end browser tests** (Playwright) for the main flows, and CI that runs every test suite.
+6. **A hosted demo** and a short walkthrough video.
+7. **AI evaluation set:** saved notes with the expected actions, run on every prompt change.
 
 ---
 

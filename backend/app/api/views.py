@@ -147,6 +147,7 @@ class OrderFilters:
     priority: list[str] | None = None
     exception_type: list[str] | None = None
     sku_id: int | None = None
+    location_id: int | None = None  # orders with a line planned at this location
     promised_from: date | None = None
     promised_to: date | None = None
     requested_from: date | None = None
@@ -181,6 +182,9 @@ def list_orders(session: Session, f: OrderFilters) -> S.Page[S.OrderSummaryOut]:
     if f.sku_id:
         q = q.where(Order.id.in_(select(OrderLine.order_id).where(
             OrderLine.sku_id == f.sku_id, OrderLine.deleted_at.is_(None))))
+    if f.location_id:
+        q = q.where(Order.id.in_(select(OrderLine.order_id).where(
+            OrderLine.planned_location_id == f.location_id, OrderLine.deleted_at.is_(None))))
     for col, lo, hi in ((Order.promised_date, f.promised_from, f.promised_to),
                         (Order.requested_ship_date, f.requested_from, f.requested_to)):
         if lo:

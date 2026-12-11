@@ -70,6 +70,7 @@ export interface OrderListArgs {
   priority?: Priority[]
   exception_type?: ExceptionType[]
   sku_id?: number
+  location_id?: number
   promised_from?: string
   promised_to?: string
   requested_from?: string
@@ -165,6 +166,7 @@ export const api = createApi({
     // ------------------------------------------------------------------ catalog
     health: b.query<{ status: string }, void>({ query: () => '/health' }),
     locations: b.query<Location[], void>({ query: () => '/locations', providesTags: ['Location'] }),
+    location: b.query<Location, number>({ query: (id) => `/locations/${id}`, providesTags: ['Location'] }),
     createLocation: b.mutation<Location, Idempotent & { body: Omit<Location, 'id' | 'version'> }>({
       query: ({ body, ...a }) => mut('/locations', 'POST', body, a),
       invalidatesTags: ['Location'],
@@ -385,6 +387,7 @@ export const api = createApi({
 export const {
   useHealthQuery,
   useLocationsQuery,
+  useLocationQuery,
   useCreateLocationMutation,
   useUpdateLocationMutation,
   useSkusQuery,

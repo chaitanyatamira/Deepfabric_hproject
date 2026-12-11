@@ -39,6 +39,7 @@ def list_orders(
     priority: list[S.Priority] | None = Query(None),
     exception_type: list[S.ExceptionType] | None = Query(None),
     sku_id: int | None = None,
+    location_id: int | None = Query(None, description="Orders with a line planned at this location"),
     promised_from: date | None = None, promised_to: date | None = None,
     requested_from: date | None = None, requested_to: date | None = None,
     sort: Literal["promised_date", "-risk", "oldest", "newest", "requested_date", "order_number"] = "promised_date",
@@ -47,7 +48,7 @@ def list_orders(
 ):
     return views.list_orders(session, views.OrderFilters(
         q=q, status=status, priority=priority, exception_type=exception_type, sku_id=sku_id,
-        promised_from=promised_from, promised_to=promised_to, requested_from=requested_from,
+        location_id=location_id, promised_from=promised_from, promised_to=promised_to, requested_from=requested_from,
         requested_to=requested_to, sort=sort, limit=limit, offset=offset))
 
 
