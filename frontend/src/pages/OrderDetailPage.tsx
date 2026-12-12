@@ -20,54 +20,62 @@ import {
 import type { OrderDetail, OrderLine, Priority } from '../api/types'
 import { ActionDialog, Field } from '../components/ActionDialog'
 import { AiSummaryPanel } from '../components/AiSummaryPanel'
+import { AllocationBar } from '../components/AllocationBar'
 import { DataState } from '../components/DataState'
-import { ExceptionsTable } from '../components/ExceptionsTable'
-import { BasisBadge, Badge, PriorityBadge, RiskMeter, StatusBadge } from '../components/ui'
+import { AttentionList } from '../components/ExceptionsTable'
+import { Badge, BasisBadge, Breadcrumbs, KpiStrip, Menu, PriorityBadge, RiskMeter, StatusBadge, TablePanel, type Kpi } from '../components/ui'
+import { IconCheck, IconEdit, IconPlus } from '../components/icons'
 import { parseError } from '../lib/errors'
-import { fmtDate, fmtDateTime, relDays } from '../lib/format'
+import { daysLate, fmtDate, fmtDateTime, humanizeDates, plural } from '../lib/format'
 import { useIdempotencyKey, useToast } from '../lib/hooks'
 import { useLookups } from '../lib/lookups'
+import { PromiseQualifier } from './OrdersPage'
 
 type Dialog =
   | { kind: 'confirm' | 'cancel' | 'edit' | 'addLine' | 'deleteDraft' }
   | { kind: 'editLine' | 'release' | 'override' | 'reassign' | 'deleteLine'; line: OrderLine }
 
-type Tab = 'lines' | 'timeline' | 'audit'
+type Tab = 'shipments' | 'timeline' | 'audit'
 
 export function OrderDetailPage() {
   const id = Number(useParams().id)
   const { data: order, isLoading, error, refetch } = useOrderQuery(id)
   const [dialog, setDialog] = useState<Dialog | null>(null)
-  const [tab, setTab] = useState<Tab>('lines')
+  const [tab, setTab] = useState<Tab>('shipments')
 
   return (
     <div className="page">
-      <p className="crumbs">
-        <Link to="/orders">← Orders</Link>
-      </p>
-      <DataState isLoading={isLoading} error={error} onRetry={refetch}>
+      <Breadcrumbs items={[{ label: 'Orders', to: '/orders' }, { label: order?.order_number ?? '…' }]} />
+      <DataState isLoading={isLoading} error={error} onRetry={refetch} rows={4}>
         {order && (
           <>
             <OrderHeader order={order} onAction={setDialog} />
-            {order.exceptions.length > 0 && (
-              <section className="card">
-                <h2>Exceptions</h2>
-                <ExceptionsTable items={order.exceptions} showOrder={false} />
-              </section>
-            )}
-            {order.status !== 'DRAFT' && (
-              <AiSummaryPanel order={order} onOpen={(kind, line) => setDialog({ kind, line })} />
-            )}
-            <nav className="tabs" role="tablist">
-              {(['lines', 'timeline', 'audit'] as Tab[]).map((t) => (
-                <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-                  {t === 'lines' ? 'Lines & shipments' : t === 'timeline' ? 'Supply timeline' : 'History'}
-                </button>
-              ))}
-            </nav>
-            {tab === 'lines' && <LinesSection order={order} onAction={setDialog} />}
-            {tab === 'timeline' && <TimelineSection orderId={order.id} />}
-            {tab === 'audit' && <AuditSection orderId={order.id} />}
+            <OrderFigures order={order} />
+            <div className="with-aside">
+              <div className="stack">
+                <LinesSection order={order} onAction={setDialog} />
+                <section className="table-panel" aria-label="Order records">
+                  <nav className="tabs panel-tabs" role="tablist" aria-label="Order records">
+                    {(['shipments', 'timeline', 'audit'] as Tab[]).map((t) => (
+                      <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+                        {t === 'shipments' ? 'Shipments' : t === 'timeline' ? 'Supply timeline' : 'History'}
+                        {t === 'shipments' && order.shipments.length > 0 && <span className="count">{order.shipments.length}</span>}
+                      </button>
+                    ))}
+                  </nav>
+                  <div className="panel-body">
+                    {tab === 'shipments' && <ShipmentsSection order={order} />}
+                    {tab === 'timeline' && <TimelineSection orderId={order.id} />}
+                    {tab === 'audit' && <AuditSection orderId={order.id} />}
+                  </div>
+                </section>
+              </div>
+              <aside className="aside" aria-label="Order summary and attention">
+                <OrderSummary order={order} />
+                <Attention order={order} />
+                {order.status !== 'DRAFT' && <AiSummaryPanel order={order} onOpen={(kind, line) => setDialog({ kind, line })} />}
+              </aside>
+            </div>
             {dialog && <OrderDialog order={order} dialog={dialog} onClose={() => setDialog(null)} />}
           </>
         )}
@@ -79,75 +87,161 @@ export function OrderDetailPage() {
 const isOpen = (o: OrderDetail) => o.status === 'CONFIRMED' || o.status === 'FULFILLING'
 const isEditable = (o: OrderDetail) => o.status === 'DRAFT' || isOpen(o)
 
+/** "12d late" / "on time" against the order's requested date. */
+function Lateness({ requested, promised }: { requested: string | null; promised: string | null }) {
+  const d = daysLate(requested, promised)
+  if (d == null) return null
+  if (d > 0) return <span className="late">{d}d late</span>
+  return <span className="early">{d === 0 ? 'on requested date' : `${-d}d early`}</span>
+}
+
 function OrderHeader({ order: o, onAction }: { order: OrderDetail; onAction: (d: Dialog) => void }) {
+  return (
+    <header className="page-header">
+      <div className="page-header-row">
+        <div className="page-header-text">
+          <div className="order-title">
+            <h1 className="order-number">{o.order_number}</h1>
+            <StatusBadge status={o.status} />
+            <PriorityBadge priority={o.priority} />
+          </div>
+          <p className="order-sub">{o.customer_name}</p>
+        </div>
+        <div className="page-actions">
+          {o.status === 'DRAFT' && (
+            <button className="btn btn-primary" disabled={!o.lines.some((l) => !l.deleted)} onClick={() => onAction({ kind: 'confirm' })}>
+              <IconCheck /> Confirm order
+            </button>
+          )}
+          {isEditable(o) && (
+            <>
+              <button className="btn" onClick={() => onAction({ kind: 'edit' })}>
+                <IconEdit /> Edit order
+              </button>
+              <button className="btn" onClick={() => onAction({ kind: 'addLine' })}>
+                <IconPlus /> Add line
+              </button>
+            </>
+          )}
+          {o.status === 'DRAFT' && (
+            <button className="btn btn-ghost btn-danger-quiet" onClick={() => onAction({ kind: 'deleteDraft' })}>
+              Delete draft
+            </button>
+          )}
+          {isOpen(o) && (
+            <button className="btn btn-ghost btn-danger-quiet" onClick={() => onAction({ kind: 'cancel' })}>
+              Cancel order
+            </button>
+          )}
+        </div>
+      </div>
+      {o.cancel_reason && <p className="cancel-note">Canceled: {o.cancel_reason}</p>}
+    </header>
+  )
+}
+
+/** Units by where they stand, summed over the live lines (same numbers as the allocation bars). */
+function OrderFigures({ order: o }: { order: OrderDetail }) {
+  const lines = o.lines.filter((l) => !l.deleted)
+  const sum = (f: (l: OrderLine) => number) => lines.reduce((n, l) => n + f(l), 0)
+  const ordered = sum((l) => l.qty - l.canceled_qty)
+  const shipped = sum((l) => l.shipped_qty)
+  const planned = isOpen(o)
+  const late = daysLate(o.requested_ship_date, o.promised_date)
+  const items: Kpi[] = [
+    { label: 'Ordered', value: ordered.toLocaleString(), sub: plural(lines.length, 'line') },
+    { label: 'Shipped', value: shipped.toLocaleString(), tone: 'good', sub: shipped ? `of ${ordered.toLocaleString()} units` : 'nothing yet' },
+  ]
+  if (planned)
+    items.push(
+      { label: 'From stock', value: sum((l) => l.allocated_qty + l.released_qty).toLocaleString(), tone: 'good', sub: 'on hand or released' },
+      { label: 'From inbound', value: sum((l) => l.pegged_qty).toLocaleString(), sub: 'waiting on receipts' },
+      { label: 'Short', value: sum((l) => l.short_qty) || 0, tone: 'bad', sub: 'no supply planned' },
+    )
+  if (o.status !== 'DRAFT')
+    items.push({
+      label: 'Promised',
+      value: o.promised_date ? fmtDate(o.promised_date) : planned ? 'No date' : '—',
+      tone: (late != null && late > 0) || (planned && !o.promised_date) ? 'bad' : 'total',
+      sub:
+        late == null
+          ? o.requested_ship_date
+            ? `requested ${fmtDate(o.requested_ship_date)}`
+            : 'no requested date'
+          : late > 0
+            ? `${late}d after requested ${fmtDate(o.requested_ship_date)}`
+            : late === 0
+              ? 'on the requested date'
+              : `${-late}d before requested ${fmtDate(o.requested_ship_date)}`,
+    })
+  return <KpiStrip compact label="Order figures" items={items} />
+}
+
+function OrderSummary({ order: o }: { order: OrderDetail }) {
   const { locCode } = useLookups()
   const late = o.requested_ship_date && o.promised_date && o.promised_date > o.requested_ship_date
+  const lines = o.lines.filter((l) => !l.deleted)
+  const shipped = o.shipments.filter((s) => s.status === 'SHIPPED').reduce((n, s) => n + s.qty, 0)
+  const ordered = lines.reduce((n, l) => n + l.qty, 0)
   return (
-    <header className="card order-head">
-      <div className="order-title">
-        <h1>{o.order_number}</h1>
-        <StatusBadge status={o.status} />
-        <PriorityBadge priority={o.priority} />
-      </div>
-      <dl className="facts">
-        <div>
+    <section className="aside-panel" aria-labelledby="summary-h">
+      <h2 id="summary-h">Order summary</h2>
+      <div className="aside-body">
+        <dl className="kv">
           <dt>Customer</dt>
           <dd>{o.customer_name}</dd>
-        </div>
-        <div>
           <dt>Requested ship</dt>
           <dd>{fmtDate(o.requested_ship_date)}</dd>
-        </div>
-        <div>
           <dt>Promised (all lines)</dt>
           <dd className={late ? 'text-bad' : ''}>
-            {o.promised_date ? `${fmtDate(o.promised_date)} (${relDays(o.promised_date)})` : isOpen(o) ? 'No date' : '—'}
+            {o.promised_date ? (
+              <>
+                {fmtDate(o.promised_date)}
+                <PromiseQualifier status={o.status} requested={o.requested_ship_date} promised={o.promised_date} />
+              </>
+            ) : isOpen(o) ? (
+              <span className="text-bad">No date</span>
+            ) : (
+              '—'
+            )}
           </dd>
-        </div>
-        <div>
-          <dt>Preferred location</dt>
-          <dd>{o.preferred_location_id ? locCode(o.preferred_location_id) : 'Any'}</dd>
-        </div>
-        <div>
           <dt>Risk</dt>
           <dd>
             <RiskMeter score={o.risk_score} />
           </dd>
-        </div>
-        <div>
+          <dt>Preferred location</dt>
+          <dd>{o.preferred_location_id ? locCode(o.preferred_location_id) : 'Any'}</dd>
+          <dt>Lines</dt>
+          <dd>
+            {lines.length} <span className="muted">· {ordered.toLocaleString()} units</span>
+          </dd>
+          <dt>Shipped</dt>
+          <dd>{shipped ? `${shipped.toLocaleString()} of ${ordered.toLocaleString()} units` : <span className="muted">None yet</span>}</dd>
           <dt>Confirmed</dt>
           <dd>{fmtDateTime(o.confirmed_at)}</dd>
-        </div>
-      </dl>
-      {o.cancel_reason && <p className="muted">Canceled: {o.cancel_reason}</p>}
-      <div className="actions">
-        {o.status === 'DRAFT' && (
-          <>
-            <button className="btn btn-primary" disabled={!o.lines.some((l) => !l.deleted)} onClick={() => onAction({ kind: 'confirm' })}>
-              Confirm order
-            </button>
-            <button className="btn btn-danger" onClick={() => onAction({ kind: 'deleteDraft' })}>
-              Delete draft
-            </button>
-          </>
-        )}
-        {isEditable(o) && (
-          <>
-            <button className="btn" onClick={() => onAction({ kind: 'edit' })}>
-              Edit order
-            </button>
-            <button className="btn" onClick={() => onAction({ kind: 'addLine' })}>
-              Add line
-            </button>
-          </>
-        )}
-        {isOpen(o) && (
-          <button className="btn btn-danger" onClick={() => onAction({ kind: 'cancel' })}>
-            Cancel order
-          </button>
-        )}
+        </dl>
       </div>
-    </header>
+    </section>
+  )
+}
+
+function Attention({ order: o }: { order: OrderDetail }) {
+  const items = o.exceptions.filter((e) => e.status !== 'RESOLVED').sort((a, b) => b.severity - a.severity)
+  if (!items.length) return null
+  const open = items.filter((e) => e.status === 'OPEN').length
+  const worst = items[0].severity
+  return (
+    <section className={`attention ${worst >= 4 ? '' : 'attention-warn'}`} aria-labelledby="attention-h">
+      <div className="attention-head">
+        <h2 id="attention-h">
+          Needs attention
+          <span className="section-count">
+            {open} open{items.length > open ? ` · ${items.length - open} acknowledged` : ''}
+          </span>
+        </h2>
+      </div>
+      <AttentionList items={items} />
+    </section>
   )
 }
 
@@ -155,7 +249,6 @@ function LinesSection({ order: o, onAction }: { order: OrderDetail; onAction: (d
   const { locCode } = useLookups()
   const [expanded, setExpanded] = useState<number | null>(null)
   const [clearOverride] = useClearOverrideMutation()
-  const [ship] = useShipShipmentMutation()
   const toast = useToast()
   const lines = o.lines.filter((l) => !l.deleted)
   const removed = o.lines.filter((l) => l.deleted)
@@ -168,6 +261,55 @@ function LinesSection({ order: o, onAction }: { order: OrderDetail; onAction: (d
       toast('error', parseError(e).message)
     }
   }
+
+  return (
+    <TablePanel
+      label="Order lines"
+      title="Lines"
+      count={plural(lines.length, 'line')}
+      tools={removed.length > 0 ? <span className="section-note">{plural(removed.length, 'removed line')} hidden</span> : undefined}
+    >
+      <DataState isLoading={false} isEmpty={lines.length === 0} empty="This order has no lines. Add one to plan it.">
+        <div className="table-wrap">
+          <table className="table lines-table" aria-label="Lines">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>SKU</th>
+                <th className="num">Ordered</th>
+                <th title="Covered by stock on hand / by inbound receipts / not covered">Supply</th>
+                <th>Ships from</th>
+                <th>Promise</th>
+                <th>
+                  <span className="sr-only">Row actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l) => (
+                <LineRow
+                  key={l.id}
+                  order={o}
+                  line={l}
+                  expanded={expanded === l.id}
+                  onToggle={() => setExpanded(expanded === l.id ? null : l.id)}
+                  onAction={onAction}
+                  onClearOverride={() => doClear(l)}
+                  locCode={locCode}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </DataState>
+    </TablePanel>
+  )
+}
+
+function ShipmentsSection({ order: o }: { order: OrderDetail }) {
+  const { locCode } = useLookups()
+  const [ship] = useShipShipmentMutation()
+  const toast = useToast()
   const doShip = async (shipmentId: number) => {
     try {
       await ship(shipmentId).unwrap()
@@ -176,88 +318,53 @@ function LinesSection({ order: o, onAction }: { order: OrderDetail; onAction: (d
       toast('error', parseError(e).message)
     }
   }
-
   return (
-    <>
-      <section className="card">
-        <DataState isLoading={false} isEmpty={lines.length === 0} empty="This order has no lines. Add one to plan it.">
-          <div className="table-wrap">
-            <table className="table" aria-label="Lines">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>SKU</th>
-                  <th>Qty</th>
-                  <th>Open</th>
-                  <th>Location</th>
-                  <th title="Covered by stock on hand / by inbound receipts / not covered">On hand · Inbound · Short</th>
-                  <th>Promise</th>
-                  <th>Basis</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {lines.map((l) => (
-                  <LineRow
-                    key={l.id}
-                    order={o}
-                    line={l}
-                    expanded={expanded === l.id}
-                    onToggle={() => setExpanded(expanded === l.id ? null : l.id)}
-                    onAction={onAction}
-                    onClearOverride={() => doClear(l)}
-                    locCode={locCode}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {removed.length > 0 && <p className="muted small">{removed.length} removed line(s) hidden.</p>}
-        </DataState>
-      </section>
-
-      <section className="card">
-        <h2>Shipments</h2>
-        <DataState isLoading={false} isEmpty={o.shipments.length === 0} empty="Nothing released yet.">
-          <table className="table compact" aria-label="Shipments">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Line</th>
-                <th>Location</th>
-                <th>Qty</th>
-                <th>Status</th>
-                <th>Released</th>
-                <th>Shipped</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {o.shipments.map((s) => (
-                <tr key={s.id}>
-                  <td>{s.id}</td>
-                  <td>{o.lines.find((l) => l.id === s.order_line_id)?.line_no ?? s.order_line_id}</td>
-                  <td>{locCode(s.location_id)}</td>
-                  <td>{s.qty}</td>
-                  <td>
-                    <Badge tone={s.status === 'SHIPPED' ? 'good' : s.status === 'CANCELED' ? 'muted' : 'info'}>{s.status}</Badge>
-                  </td>
-                  <td>{fmtDateTime(s.released_at)}</td>
-                  <td>{fmtDateTime(s.shipped_at)}</td>
-                  <td>
+    <DataState isLoading={false} isEmpty={o.shipments.length === 0} empty="Nothing released yet. Release on-hand stock from a line's Actions menu.">
+      <div className="table-wrap">
+        <table className="table table-compact" aria-label="Shipments">
+          <thead>
+            <tr>
+              <th>Shipment</th>
+              <th className="num">Line</th>
+              <th>Location</th>
+              <th className="num">Qty</th>
+              <th>Status</th>
+              <th>Released</th>
+              <th>Shipped</th>
+              <th>
+                <span className="sr-only">Row actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {o.shipments.map((s) => (
+              <tr key={s.id} className={s.status === 'CANCELED' ? 'dim' : ''}>
+                <td className="mono">#{s.id}</td>
+                <td className="num">{o.lines.find((l) => l.id === s.order_line_id)?.line_no ?? s.order_line_id}</td>
+                <td>{locCode(s.location_id)}</td>
+                <td className="num">{s.qty}</td>
+                <td>
+                  <Badge tone={s.status === 'SHIPPED' ? 'good' : s.status === 'CANCELED' ? 'muted' : 'info'}>
+                    {s.status === 'RELEASED' ? 'Released' : s.status === 'SHIPPED' ? 'Shipped' : 'Canceled'}
+                  </Badge>
+                </td>
+                <td className="nowrap">{fmtDateTime(s.released_at)}</td>
+                <td className="nowrap">{fmtDateTime(s.shipped_at)}</td>
+                <td>
+                  <div className="row-actions">
                     {s.status === 'RELEASED' && (
-                      <button className="btn btn-small" onClick={() => doShip(s.id)}>
+                      <button className="btn btn-sm" onClick={() => doShip(s.id)}>
                         Mark shipped
                       </button>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </DataState>
-      </section>
-    </>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </DataState>
   )
 }
 
@@ -281,111 +388,119 @@ function LineRow({
   const open = isOpen(o)
   const editable = isEditable(o) && l.open_qty > 0
   const planned = open && l.open_qty > 0
+  const effective = l.override_date ?? l.promised_date
+  const panelId = `why-${l.id}`
   return (
     <>
-      <tr>
-        <td>{l.line_no}</td>
+      <tr className={`line-row ${expanded ? 'open' : ''}`}>
+        <td className="num muted">{l.line_no}</td>
         <td>
-          <Link to={`/skus/${l.sku_id}`}>{l.sku_code ?? `#${l.sku_id}`}</Link>
+          <div className="line-sku">
+            <Link to={`/skus/${l.sku_id}`}>{l.sku_code ?? `#${l.sku_id}`}</Link>
+          </div>
+        </td>
+        <td className="num">
+          <span className="line-qty">{l.qty}</span>
+          {l.open_qty !== l.qty && <span className="sub">{l.open_qty} open</span>}
         </td>
         <td>
-          {l.qty}
-          {(l.shipped_qty > 0 || l.released_qty > 0) && (
-            <div className="muted small">
-              {l.released_qty} released · {l.shipped_qty} shipped
+          <AllocationBar line={l} planned={planned} />
+        </td>
+        <td className="nowrap">
+          {planned ? <span className="strong">{locCode(l.planned_location_id)}</span> : <span className="muted">—</span>}
+          {l.preferred_location_id && <span className="sub">pref. {locCode(l.preferred_location_id)}</span>}
+        </td>
+        <td>
+          {planned || l.override_date ? (
+            <div className="promise">
+              {effective ? (
+                <span className="promise-date" title={l.override_date ? `Manual override: ${l.override_reason ?? ''}. Computed: ${fmtDate(l.promised_date)}` : undefined}>
+                  {fmtDate(effective)}
+                </span>
+              ) : (
+                <span className="promise-date text-bad">No date</span>
+              )}
+              <span className="promise-meta">
+                {planned && <BasisBadge basis={l.promise_basis} />}
+                {l.override_date && <Badge tone="neutral">override</Badge>}
+                <Lateness requested={o.requested_ship_date} promised={effective} />
+              </span>
+              {l.override_date && <span className="sub">computed {fmtDate(l.promised_date)}</span>}
             </div>
-          )}
-        </td>
-        <td>{l.open_qty}</td>
-        <td>
-          {planned ? locCode(l.planned_location_id) : '—'}
-          {l.preferred_location_id && <div className="muted small">pref {locCode(l.preferred_location_id)}</div>}
-        </td>
-        <td>
-          {planned ? (
-            <span className="qty-split">
-              <span className="text-good">{l.allocated_qty}</span> · <span className="text-info">{l.pegged_qty}</span> ·{' '}
-              <span className={l.short_qty ? 'text-bad' : ''}>{l.short_qty}</span>
-            </span>
           ) : (
-            '—'
+            <span className="muted">—</span>
           )}
         </td>
         <td>
-          {l.override_date ? (
-            <span title={`Manual override: ${l.override_reason ?? ''}. Computed: ${fmtDate(l.promised_date)}`}>
-              <strong>{fmtDate(l.override_date)}</strong> <Badge tone="accent">override</Badge>
-              <div className="muted small">computed {fmtDate(l.promised_date)}</div>
-            </span>
-          ) : planned ? (
-            l.promised_date ? (
-              fmtDate(l.promised_date)
-            ) : (
-              <span className="text-bad">No date</span>
-            )
-          ) : (
-            '—'
-          )}
-        </td>
-        <td>{planned ? <BasisBadge basis={l.promise_basis} /> : '—'}</td>
-        <td className="row-actions">
-          {planned && (
-            <button className="btn btn-small" aria-expanded={expanded} onClick={onToggle}>
-              {expanded ? 'Hide' : 'Why?'}
-            </button>
-          )}
-          {editable && (
-            <details className="menu">
-              <summary className="btn btn-small">Actions</summary>
-              <div className="menu-items">
-                <button onClick={() => onAction({ kind: 'editLine', line: l })}>Change quantity / location</button>
-                {open && l.allocated_qty > 0 && <button onClick={() => onAction({ kind: 'release', line: l })}>Release to ship</button>}
-                {open && <button onClick={() => onAction({ kind: 'reassign', line: l })}>Reassign location</button>}
-                {open && <button onClick={() => onAction({ kind: 'override', line: l })}>Override promise</button>}
-                {open && l.override_date && <button onClick={onClearOverride}>Clear override</button>}
-                <button className="danger" onClick={() => onAction({ kind: 'deleteLine', line: l })}>
-                  Remove line
-                </button>
-              </div>
-            </details>
-          )}
+          <div className="row-actions">
+            {planned && (
+              <button className="btn btn-sm btn-ghost" aria-expanded={expanded} aria-controls={panelId} onClick={onToggle}>
+                <span className="chev" aria-hidden="true">
+                  ›
+                </span>
+                {expanded ? 'Hide' : 'Why?'}
+              </button>
+            )}
+            {editable && (
+              <Menu label="Actions">
+                  {open && l.allocated_qty > 0 && <button onClick={() => onAction({ kind: 'release', line: l })}>Release to ship…</button>}
+                  {open && <button onClick={() => onAction({ kind: 'reassign', line: l })}>Reassign location…</button>}
+                  {open && <button onClick={() => onAction({ kind: 'override', line: l })}>Override promise…</button>}
+                  {open && l.override_date && <button onClick={onClearOverride}>Clear override</button>}
+                  <button onClick={() => onAction({ kind: 'editLine', line: l })}>Change quantity / location…</button>
+                  <hr />
+                  <button className="danger" onClick={() => onAction({ kind: 'deleteLine', line: l })}>
+                    Remove line…
+                  </button>
+                </Menu>
+            )}
+          </div>
         </td>
       </tr>
       {expanded && (
-        <tr className="detail-row">
-          <td colSpan={9}>
-            <p>
-              <strong>Why this date:</strong> {l.promise_reason ?? 'No explanation recorded.'}
-            </p>
-            {l.override_reason && (
-              <p>
-                <strong>Override reason:</strong> {l.override_reason}
-              </p>
-            )}
-            {l.pegs.length > 0 ? (
-              <table className="table compact" aria-label={`Supply for line ${l.line_no}`}>
-                <thead>
-                  <tr>
-                    <th>Source</th>
-                    <th>Location</th>
-                    <th>Qty</th>
-                    <th>Available</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {l.pegs.map((p, i) => (
-                    <tr key={i}>
-                      <td>{p.source_type === 'ON_HAND' ? 'Stock on hand' : `Receipt ${p.receipt_number ?? p.receipt_id}`}</td>
-                      <td>{locCode(p.location_id)}</td>
-                      <td>{p.qty}</td>
-                      <td>{fmtDate(p.available_date)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p className="muted">No supply is assigned to this line.</p>
-            )}
+        <tr className="why-row">
+          <td colSpan={7} id={panelId}>
+            <div className="detail-panel">
+              <div>
+                <h4>Why this date</h4>
+                <p>{l.promise_reason ? humanizeDates(l.promise_reason) : 'No explanation recorded.'}</p>
+                {l.override_reason && (
+                  <>
+                    <h4 className="mt">Override reason</h4>
+                    <p>{l.override_reason}</p>
+                  </>
+                )}
+              </div>
+              <div>
+                <h4>Supply assigned to this line</h4>
+                {l.pegs.length > 0 ? (
+                  <div className="table-wrap">
+                    <table className="table table-compact table-plain" aria-label={`Supply for line ${l.line_no}`}>
+                      <thead>
+                        <tr>
+                          <th>Source</th>
+                          <th>Location</th>
+                          <th className="num">Qty</th>
+                          <th>Available</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {l.pegs.map((p, i) => (
+                          <tr key={i}>
+                            <td>{p.source_type === 'ON_HAND' ? 'Stock on hand' : `Receipt ${p.receipt_number ?? p.receipt_id}`}</td>
+                            <td>{locCode(p.location_id)}</td>
+                            <td className="num">{p.qty}</td>
+                            <td className="nowrap">{fmtDate(p.available_date)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="muted">No supply is assigned to this line.</p>
+                )}
+              </div>
+            </div>
           </td>
         </tr>
       )}
@@ -396,129 +511,138 @@ function LineRow({
 function TimelineSection({ orderId }: { orderId: number }) {
   const { data, isLoading, error, refetch } = useTimelineQuery(orderId)
   return (
-    <DataState isLoading={isLoading} error={error} onRetry={refetch} isEmpty={data?.length === 0} empty="No planned lines to show.">
-      {data?.map((sec) => (
-        <section className="card" key={sec.line_id}>
-          <h3>
-            {sec.sku_code} at {sec.location_code ?? '—'} <span className="muted small">line #{sec.line_id}</span>
-          </h3>
-          <div className="timeline-grid">
-            <table className="table compact" aria-label="Supply and demand events">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Event</th>
-                  <th>Qty</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sec.events.map((e, i) => (
-                  <tr key={i} className={e.this_order ? 'highlight' : ''}>
-                    <td>{e.at ? fmtDateTime(e.at) : fmtDate(e.date)}</td>
-                    <td>
-                      <Badge tone={e.kind === 'DEMAND' ? (e.this_order ? 'accent' : 'neutral') : e.kind === 'RECEIPT' ? 'info' : e.kind === 'ON_HAND' ? 'good' : 'muted'}>
-                        {e.kind}
-                      </Badge>
-                    </td>
-                    <td>{e.qty ?? ''}</td>
-                    <td>
-                      {e.ref && <strong>{e.ref} </strong>}
-                      {e.detail}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <AtpTable points={sec.atp} />
-          </div>
-        </section>
-      ))}
+    <DataState isLoading={isLoading} error={error} onRetry={refetch} isEmpty={data?.length === 0} empty="No planned lines to show." rows={4}>
+      <div className="section-stack">
+        {data?.map((sec) => (
+          <section className="section" key={sec.line_id}>
+            <h3>
+              <span className="mono">{sec.sku_code}</span> at {sec.location_code ?? '—'} <span className="muted small">line #{sec.line_id}</span>
+            </h3>
+            <div className="timeline-grid">
+              <div className="table-wrap">
+                <table className="table table-compact table-plain" aria-label="Supply and demand events">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Event</th>
+                      <th className="num">Qty</th>
+                      <th>Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sec.events.map((e, i) => (
+                      <tr key={i} className={e.this_order ? 'highlight' : ''}>
+                        <td className="nowrap">{e.at ? fmtDateTime(e.at) : fmtDate(e.date)}</td>
+                        <td className="nowrap">
+                          <Badge tone={e.kind === 'DEMAND' ? 'neutral' : e.kind === 'RECEIPT' ? 'info' : e.kind === 'ON_HAND' ? 'good' : 'muted'}>
+                            {e.kind === 'ON_HAND' ? 'On hand' : e.kind.charAt(0) + e.kind.slice(1).toLowerCase()}
+                          </Badge>
+                          {e.this_order && <span className="sub">this order</span>}
+                        </td>
+                        <td className="num">{e.qty ?? ''}</td>
+                        <td>
+                          {e.ref && <strong>{e.ref} </strong>}
+                          {e.detail}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <AtpTable points={sec.atp} />
+            </div>
+          </section>
+        ))}
+      </div>
     </DataState>
   )
 }
 
 export function AtpTable({ points, caption }: { points: { date: string; cumulative_supply: number; cumulative_allocated: number; atp: number }[]; caption?: string }) {
-  if (!points.length) return <p className="muted">No ATP data.</p>
+  if (!points.length) return <p className="muted small">No ATP data.</p>
   return (
-    <table className="table compact" aria-label={caption ?? 'Available to promise'}>
-      <thead>
-        <tr>
-          <th>From</th>
-          <th>Supply (cum.)</th>
-          <th>Committed (cum.)</th>
-          <th>ATP</th>
-        </tr>
-      </thead>
-      <tbody>
-        {points.map((p) => (
-          <tr key={p.date}>
-            <td>{fmtDate(p.date)}</td>
-            <td>{p.cumulative_supply}</td>
-            <td>{p.cumulative_allocated}</td>
-            <td className={p.atp === 0 ? 'text-bad' : 'text-good'}>
-              <strong>{p.atp}</strong>
-            </td>
+    <div className="table-wrap">
+      <table className="table table-compact table-plain" aria-label={caption ?? 'Available to promise'}>
+        <thead>
+          <tr>
+            <th>From</th>
+            <th className="num">Supply (cum.)</th>
+            <th className="num">Committed (cum.)</th>
+            <th className="num">ATP</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {points.map((p) => (
+            <tr key={p.date}>
+              <td className="nowrap">{fmtDate(p.date)}</td>
+              <td className="num">{p.cumulative_supply}</td>
+              <td className="num">{p.cumulative_allocated}</td>
+              <td className={`num strong ${p.atp === 0 ? 'text-bad' : ''}`}>{p.atp}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
 function AuditSection({ orderId }: { orderId: number }) {
   const { data, isLoading, error, refetch } = useAuditQuery({ order_id: orderId, limit: 100 })
   return (
-    <section className="card">
-      <DataState isLoading={isLoading} error={error} onRetry={refetch} isEmpty={data?.items.length === 0} empty="No history yet.">
-        <AuditList entries={data?.items ?? []} />
-      </DataState>
-    </section>
+    <DataState isLoading={isLoading} error={error} onRetry={refetch} isEmpty={data?.items.length === 0} empty="No history yet." rows={4}>
+      <AuditList entries={data?.items ?? []} />
+    </DataState>
   )
 }
+
+const humanize = (action: string) => action.replace(/[._]/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase())
 
 export function AuditList({ entries }: { entries: import('../api/types').AuditEntry[] }) {
   return (
-    <table className="table compact" aria-label="Audit log">
-      <thead>
-        <tr>
-          <th>When</th>
-          <th>Who</th>
-          <th>Action</th>
-          <th>Entity</th>
-          <th>Reason</th>
-        </tr>
-      </thead>
-      <tbody>
-        {entries.map((a) => (
-          <tr key={a.id}>
-            <td>{fmtDateTime(a.occurred_at)}</td>
-            <td>{a.actor_type === 'SYSTEM' ? <span className="muted">system</span> : `user ${a.actor_id ?? ''}`}</td>
-            <td>
-              <code>{a.action}</code>
-            </td>
-            <td>
-              {a.entity_type} #{a.entity_id}
-            </td>
-            <td>
-              {a.reason ?? ''}
-              {a.ai_interaction_id != null && (
-                <>
-                  {' '}
-                  <Link to={`/ai/interactions/${a.ai_interaction_id}`} title="Applied from an AI proposal">
-                    <Badge tone="accent">AI #{a.ai_interaction_id}</Badge>
-                  </Link>
-                </>
-              )}
-            </td>
+    <div className="table-wrap">
+      <table className="table table-compact" aria-label="Audit log">
+        <thead>
+          <tr>
+            <th>When</th>
+            <th>Who</th>
+            <th>Action</th>
+            <th>Record</th>
+            <th>Reason</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {entries.map((a) => (
+            <tr key={a.id}>
+              <td className="nowrap">{fmtDateTime(a.occurred_at)}</td>
+              <td className="nowrap">{a.actor_type === 'SYSTEM' ? <span className="muted">System</span> : `User ${a.actor_id ?? ''}`}</td>
+              <td>
+                <span className="tag" title={a.action}>
+                  {humanize(a.action)}
+                </span>
+              </td>
+              <td className="nowrap">
+                <span className="muted">{a.entity_type.replace(/_/g, ' ')}</span> #{a.entity_id}
+              </td>
+              <td>
+                {a.reason ?? (a.ai_interaction_id == null && <span className="muted">—</span>)}
+                {a.ai_interaction_id != null && (
+                  <>
+                    {' '}
+                    <Link to={`/ai/interactions/${a.ai_interaction_id}`} title="Applied from an AI proposal">
+                      <Badge tone="info">AI #{a.ai_interaction_id}</Badge>
+                    </Link>
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
-// ---------------------------------------------------------------------------------------------- dialogs
+// ---- dialogs
 
 function OrderDialog({ order: o, dialog, onClose }: { order: OrderDetail; dialog: Dialog; onClose: () => void }) {
   switch (dialog.kind) {
@@ -564,10 +688,10 @@ function ConfirmDialog({ order: o, onClose }: DP) {
       preview={() => confirm({ ...args, dryRun: true }).unwrap()}
       apply={() => confirm(args).unwrap()}
     >
-      <p>
-        Confirming reserves supply for this order by priority and computes promise dates. Lower-priority orders can be pushed
-        later. Preview to see who is affected.
-      </p>
+      <div className="consequence">
+        Confirming <strong>reserves supply</strong> for this order by priority and computes promise dates. Lower-priority orders
+        for the same SKUs can be <strong>pushed later</strong>. Preview to see who is affected.
+      </div>
     </ActionDialog>
   )
 }
@@ -588,7 +712,10 @@ function CancelDialog({ order: o, onClose }: DP) {
       preview={() => cancel({ ...args, dryRun: true }).unwrap()}
       apply={() => cancel(args).unwrap()}
     >
-      <p>Open quantity is released back to supply and other orders are re-planned. Shipped quantity is not affected.</p>
+      <div className="consequence">
+        <strong>{plural(o.lines.filter((l) => !l.deleted).reduce((n, l) => n + l.open_qty, 0), 'open unit')}</strong> go back to supply and
+        other orders are re-planned (some may get earlier promises). Shipped quantity is not affected. This cannot be undone.
+      </div>
       <Field label="Reason">
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} autoFocus />
       </Field>
@@ -613,7 +740,7 @@ function DeleteDraftDialog({ order: o, onClose }: DP) {
         navigate('/orders')
       }}
     >
-      <p>Drafts hold no stock, so deleting one does not affect any other order. This cannot be undone.</p>
+      <div className="consequence">Drafts hold no stock, so deleting one does not affect any other order. This cannot be undone.</div>
     </ActionDialog>
   )
 }
@@ -782,10 +909,11 @@ function ReleaseDialog({ order: o, line: l, onClose }: LP) {
       preview={() => release({ id: o.id, lineId: l.id, body, dryRun: true }).unwrap()}
       apply={() => release({ id: o.id, lineId: l.id, body, idempotencyKey: idemKey }).unwrap()}
     >
-      <p>
-        Releasing hard-reserves stock at {locCode(l.planned_location_id)}. Up to{' '}
-        {l.allocated_qty} units are on hand for this line; a smaller quantity creates a partial shipment.
-      </p>
+      <div className="consequence">
+        Releasing <strong>hard-reserves</strong> stock at {locCode(l.planned_location_id)} so it can ship; the engine will not
+        reassign it. Up to <strong>{l.allocated_qty}</strong> units are on hand for this line; a smaller quantity creates a partial
+        shipment.
+      </div>
       <Field label="Quantity">
         <input type="number" min={1} max={l.allocated_qty} step={1} value={qty} onChange={(e) => setQty(e.target.value)} autoFocus />
       </Field>
@@ -813,15 +941,17 @@ function OverrideDialog({ order: o, line: l, onClose }: LP) {
       preview={() => setOverride({ id: o.id, lineId: l.id, body, dryRun: true }).unwrap()}
       apply={() => setOverride({ id: o.id, lineId: l.id, body }).unwrap()}
     >
-      <p>
+      <div className="consequence">
         The computed promise is <strong>{fmtDate(l.promised_date)}</strong>. An override changes the date shown to the customer;
         it does not move stock.
-      </p>
+      </div>
       <Field label="Promise date">
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} autoFocus />
       </Field>
       {tooEarly && (
-        <p className="text-warn small">This is earlier than supply supports — it will be flagged as an unsupported override.</p>
+        <div className="alert alert-warn" role="note">
+        This is earlier than supply supports. It will be flagged as an unsupported override.
+      </div>
       )}
       <Field label="Reason (required)">
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
@@ -832,7 +962,7 @@ function OverrideDialog({ order: o, line: l, onClose }: LP) {
 
 function ReassignDialog({ order: o, line: l, onClose }: LP) {
   const [reassign] = useReassignLineMutation()
-  const { locations } = useLookups()
+  const { locations, locCode } = useLookups()
   const [loc, setLoc] = useState('')
   const [reason, setReason] = useState('')
   const [force, setForce] = useState(false)
@@ -848,7 +978,13 @@ function ReassignDialog({ order: o, line: l, onClose }: LP) {
       preview={() => reassign({ id: o.id, lineId: l.id, body, dryRun: true }).unwrap()}
       apply={() => reassign({ id: o.id, lineId: l.id, body }).unwrap()}
     >
-      <p>Sets this line's location preference and re-plans it there. The current promise is {fmtDate(l.promised_date)}.</p>
+      <div className="consequence">
+        Sets this line's location preference and re-plans it there. Current promise:{' '}
+        <strong>
+          {fmtDate(l.promised_date)} from {locCode(l.planned_location_id)}
+        </strong>
+        . Preview to see the new date and any orders that move.
+      </div>
       <Field label="New location">
         <select value={loc} onChange={(e) => setLoc(e.target.value)} autoFocus>
           <option value="">Select…</option>
@@ -886,9 +1022,9 @@ function DeleteLineDialog({ order: o, line: l, onClose }: LP) {
       preview={o.status === 'DRAFT' ? undefined : () => del({ ...args, dryRun: true }).unwrap()}
       apply={() => del(args).unwrap()}
     >
-      <p>
-        Removes {l.open_qty} open units of {l.sku_code}. Supply it held goes back to other orders.
-      </p>
+      <div className="consequence">
+        Removes <strong>{plural(l.open_qty, 'open unit')}</strong> of {l.sku_code}. Supply it held goes back to other orders.
+      </div>
     </ActionDialog>
   )
 }

@@ -12,20 +12,22 @@ import type { ActionPreview, AiInteraction, AiStatus, ApplyResult, NoteProposal 
 import { DataState } from '../components/DataState'
 import { Pagination } from '../components/Pagination'
 import { PlanChanges } from '../components/PlanChanges'
-import { Badge } from '../components/ui'
+import { Badge, Breadcrumbs, KpiStrip, PageHeader, SectionHeader, TablePanel, type Kpi } from '../components/ui'
 import { parseError } from '../lib/errors'
 import { fmtDateTime } from '../lib/format'
 import { useToast } from '../lib/hooks'
 
 const EXAMPLE =
-  'Supplier emailed: PO-WID-1002 to Texas is running about a week late. For SO-1003, ship whatever we have on hand now and the rest when it lands.'
+  'Supplier emailed: PO-BRK-1002 to Chennai is running about a week late. For SO-1003, ship whatever we have on hand now and the rest when it lands.'
 
 const STATUS_TONE: Record<AiStatus, string> = { GENERATED: 'info', APPLIED: 'good', REJECTED: 'muted', FAILED: 'bad' }
+const STATUS_TEXT: Record<AiStatus, string> = { GENERATED: 'Proposed', APPLIED: 'Applied', REJECTED: 'Discarded', FAILED: 'Failed' }
 const pct = (c: number) => `${Math.round(c * 100)}%`
 
 /** Note → proposed actions. Nothing changes until the planner ticks actions and presses Apply. */
 export function AiPage() {
   const [text, setText] = useState('')
+  const aiKpis = useAiKpis()
   const [interpret, { isLoading }] = useInterpretNoteMutation()
   const [proposal, setProposal] = useState<AiInteraction | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -41,15 +43,12 @@ export function AiPage() {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>AI assistant</h1>
-      </div>
-      <section className="card">
-        <h2>Turn a note into updates</h2>
-        <p className="muted small">
-          Paste a supplier email or planner note. The AI proposes updates with the records it matched; you review the impact
-          and choose what to apply. Every step is logged.
-        </p>
+      <PageHeader
+        title="AI planner notes"
+        description="Paste a supplier email or planner note. The assistant proposes updates with the records it matched; you review the impact and choose what to apply. Nothing changes until you apply, and every step is logged."
+      />
+      <KpiStrip label="AI activity summary" items={aiKpis} />
+      <section className="panel panel-pad note-box" aria-label="Planner note">
         <form
           className="form"
           onSubmit={(e) => {
@@ -73,8 +72,9 @@ export function AiPage() {
           </div>
         </form>
         {error && (
-          <div className="state state-error" role="alert">
-            {error}
+          <div className="alert alert-error" role="alert">
+            <span className="alert-icon" aria-hidden="true">!</span>
+            <div className="alert-text">{error}</div>
           </div>
         )}
       </section>
@@ -137,27 +137,28 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
   const canApply = ids.length > 0 && !!preview && preview.all_ok && !busy && !applied
 
   return (
-    <section className="card" aria-label="AI proposal">
+    <section className="panel panel-pad note-box" aria-label="AI proposal">
       <div className="section-head">
         <h2>
-          Proposal <Badge tone="accent">AI · not applied yet</Badge>
+          Proposal {!applied && <span className="advisory">Not applied yet</span>}
         </h2>
         <Link to={`/ai/interactions/${interaction.id}`} className="small">
-          prompt &amp; data #{interaction.id}
+          Prompt &amp; data #{interaction.id}
         </Link>
       </div>
       <p>{p.summary}</p>
       {p.unverified_references.length > 0 && (
-        <p className="text-warn small" role="note">
-          The AI mentioned {p.unverified_references.join(', ')}, which {p.unverified_references.length === 1 ? 'is' : 'are'}{' '}
-          not in the system.
-        </p>
+        <div className="alert alert-warn" role="note">
+          The AI mentioned {p.unverified_references.join(', ')}, which {p.unverified_references.length === 1 ? 'is' : 'are'} not in
+          the system.
+        </div>
       )}
 
       {p.references.length > 0 && (
         <>
           <h3>What the note refers to</h3>
-          <table className="table compact" aria-label="References">
+          <div className="table-wrap">
+          <table className="table table-compact table-plain" aria-label="References">
             <thead>
               <tr>
                 <th>In the note</th>
@@ -170,19 +171,29 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
               {p.references.map((r, i) => (
                 <tr key={i}>
                   <td>“{r.text}”</td>
-                  <td>{r.matched ? <code>{r.matched}</code> : <Badge tone="bad">no match</Badge>}</td>
-                  <td>{r.matched ? <Badge tone={r.low_confidence ? 'warn' : 'good'}>{pct(r.confidence)}</Badge> : '—'}</td>
+                  <td>{r.matched ? <span className="mono strong">{r.matched}</span> : <Badge tone="bad">no match</Badge>}</td>
+                  <td className="num">
+                    {r.matched ? (
+                      <>
+                        <span className={`confidence ${r.low_confidence ? 'low' : ''}`}>{pct(r.confidence)}</span>
+                        {r.low_confidence && <span className="text-warn small"> low</span>}
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                   <td className="muted">{r.reason}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </>
       )}
 
       <h3>Proposed updates</h3>
       {p.actions.length === 0 ? (
-        <p className="state state-empty">The note does not ask for any update the system can make.</p>
+        <p className="empty empty-inline">The note does not ask for any update the system can make.</p>
       ) : (
         <ul className="ai-proposed">
           {p.actions.map((a) => {
@@ -198,12 +209,12 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
                     onChange={() => toggle(a.id)}
                   />
                   <span>
-                    <strong>{a.label}</strong>{' '}
-                    <Badge tone={a.confidence >= 0.7 ? 'good' : 'warn'} title="Model confidence">
-                      {pct(a.confidence)}
-                    </Badge>
-                    {a.confidence < 0.7 && a.applicable && <span className="text-warn small"> low confidence: not pre-selected</span>}
-                    <div className="muted small">
+                    <strong>{a.label}</strong>
+                    <span className={`confidence ${a.confidence < 0.7 ? 'low' : ''}`} title="Model confidence">
+                      {pct(a.confidence)} confidence
+                    </span>
+                    {a.confidence < 0.7 && a.applicable && <span className="text-warn small"> · low confidence: not pre-selected</span>}
+                    <div className="detail">
                       Reason: {a.reason}
                       {a.source_quote && <> · from “{a.source_quote}”</>}
                     </div>
@@ -220,13 +231,14 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
       {p.questions.length > 0 && (
         <>
           <h3>Worth checking</h3>
-          <ul>{p.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
+          <ul className="small">{p.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
         </>
       )}
 
       {error && (
-        <div className="state state-error" role="alert">
-          {error}
+        <div className="alert alert-error" role="alert">
+          <span className="alert-icon" aria-hidden="true">!</span>
+          <div className="alert-text">{error}</div>
         </div>
       )}
 
@@ -235,9 +247,11 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
           <h3>Applied</h3>
           <ul>{applied.results.map((r) => <li key={r.id}>{r.label}</li>)}</ul>
           <PlanChanges changes={applied.plan_changes} />
-          <button className="btn" onClick={onDone}>
-            Done
-          </button>
+          <div className="actions">
+            <button className="btn" onClick={onDone}>
+              Done
+            </button>
+          </div>
         </section>
       ) : (
         <>
@@ -247,15 +261,17 @@ function ProposalCard({ interaction, onDone }: { interaction: AiInteraction; onD
               <PlanChanges changes={preview.plan_changes} />
             </section>
           )}
-          <div className="actions">
+          <div className="actions proposal-actions">
+            <button className="btn btn-ghost" onClick={doReject} disabled={busy}>
+              Discard
+            </button>
+            <span className="spacer" />
+            {!preview && ids.length > 0 && <span className="muted small">Preview the impact before applying.</span>}
             <button className="btn" onClick={doPreview} disabled={!ids.length || busy}>
               {previewState.isLoading ? 'Previewing…' : 'Preview impact'}
             </button>
             <button className="btn btn-primary" onClick={doApply} disabled={!canApply} title={preview ? '' : 'Preview first'}>
               {applyState.isLoading ? 'Applying…' : `Apply ${ids.length} selected`}
-            </button>
-            <button className="btn" onClick={doReject} disabled={busy}>
-              Discard
             </button>
           </div>
         </>
@@ -268,10 +284,10 @@ function AiLog() {
   const [offset, setOffset] = useState(0)
   const { data, isLoading, error, refetch } = useAiInteractionsQuery({ limit: 20, offset })
   return (
-    <section className="card">
-      <h2>AI activity</h2>
+    <TablePanel label="AI activity" title="AI activity" count={data ? `${data.total} ${data.total === 1 ? 'call' : 'calls'}` : undefined}>
       <DataState isLoading={isLoading} error={error} onRetry={refetch} isEmpty={data?.items.length === 0} empty="No AI calls yet.">
-        <table className="table compact" aria-label="AI activity">
+        <div className="table-wrap scroll">
+        <table className="table table-compact" aria-label="AI activity">
           <thead>
             <tr>
               <th>When</th>
@@ -285,23 +301,32 @@ function AiLog() {
           <tbody>
             {data?.items.map((r) => (
               <tr key={r.id}>
-                <td>
+                <td className="nowrap">
                   <Link to={`/ai/interactions/${r.id}`}>{fmtDateTime(r.created_at)}</Link>
                 </td>
-                <td>{r.feature === 'NOTE_TO_ACTIONS' ? 'Note → updates' : 'Exception summary'}</td>
-                <td>{r.order_id ? <Link to={`/orders/${r.order_id}`}>{r.order_number ?? `#${r.order_id}`}</Link> : '—'}</td>
+                <td className="nowrap">{r.feature === 'NOTE_TO_ACTIONS' ? 'Note → updates' : 'Exception summary'}</td>
+                <td className="mono">{r.order_id ? <Link to={`/orders/${r.order_id}`}>{r.order_number ?? `#${r.order_id}`}</Link> : '—'}</td>
                 <td className="muted ellipsis">{r.input_text ?? ''}</td>
                 <td>
-                  <Badge tone={STATUS_TONE[r.status]}>{r.status}</Badge>
+                  <Badge tone={STATUS_TONE[r.status]}>{STATUS_TEXT[r.status]}</Badge>
                 </td>
-                <td className="muted small">{r.model}</td>
+                <td className="muted small">
+                  <span className="ellipsis model-id" title={r.model ?? undefined}>
+                    {r.model}
+                  </span>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
-        {data && <Pagination total={data.total} limit={20} offset={offset} onChange={setOffset} />}
+        </div>
+        {data && (
+          <div className="panel-foot">
+            <Pagination total={data.total} limit={20} offset={offset} noun="call" onChange={setOffset} />
+          </div>
+        )}
       </DataState>
-    </section>
+    </TablePanel>
   )
 }
 
@@ -311,18 +336,17 @@ export function AiInteractionPage() {
   const { data: r, isLoading, error, refetch } = useAiInteractionQuery(id)
   return (
     <div className="page">
-      <p className="crumbs">
-        <Link to="/ai">← AI assistant</Link>
-      </p>
+      <Breadcrumbs items={[{ label: 'AI planner notes', to: '/ai' }, { label: `Interaction #${id}` }]} />
       <DataState isLoading={isLoading} error={error} onRetry={refetch}>
         {r && (
           <>
-            <div className="page-head">
-              <h1>
-                AI interaction #{r.id} <Badge tone={STATUS_TONE[r.status]}>{r.status}</Badge>
-              </h1>
-            </div>
-            <section className="card">
+            <header className="page-header">
+              <div className="order-title">
+                <h1>AI interaction #{r.id}</h1>
+                <Badge tone={STATUS_TONE[r.status]}>{STATUS_TEXT[r.status]}</Badge>
+              </div>
+            </header>
+            <section className="section">
               <dl className="facts">
                 <div>
                   <dt>Feature</dt>
@@ -366,20 +390,20 @@ export function AiInteractionPage() {
                 )}
               </dl>
               {r.error_message && (
-                <div className="state state-error" role="alert">
+                <div className="alert alert-error" role="alert">
                   {r.error_message}
                 </div>
               )}
             </section>
             {r.input_text && (
-              <section className="card">
-                <h2>Note</h2>
-                <p className="prewrap">{r.input_text}</p>
+              <section className="section">
+                <SectionHeader title="Note" />
+                <p className="prewrap panel panel-pad">{r.input_text}</p>
               </section>
             )}
             {r.apply_result && (
-              <section className="card">
-                <h2>What was applied</h2>
+              <section className="section">
+                <SectionHeader title="What was applied" />
                 <ul>{r.apply_result.results.map((x) => <li key={x.id}>{x.label}</li>)}</ul>
                 <PlanChanges changes={r.apply_result.plan_changes} />
               </section>
@@ -400,11 +424,25 @@ function Raw({ title, value, open = false }: { title: string; value: unknown; op
   if (value == null) return null
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
   return (
-    <details className="card" open={open}>
-      <summary>
-        <strong>{title}</strong>
-      </summary>
+    <details className="disclosure" open={open}>
+      <summary>{title}</summary>
       <pre className="raw">{text}</pre>
     </details>
   )
+}
+
+/** Counts by outcome, straight from list totals. Only note-to-updates calls produce proposals to decide on. */
+function useAiKpis(): Kpi[] {
+  const awaiting = useAiInteractionsQuery({ feature: 'NOTE_TO_ACTIONS', status: 'GENERATED', limit: 1 }).data?.total
+  const applied = useAiInteractionsQuery({ feature: 'NOTE_TO_ACTIONS', status: 'APPLIED', limit: 1 }).data?.total
+  const rejected = useAiInteractionsQuery({ feature: 'NOTE_TO_ACTIONS', status: 'REJECTED', limit: 1 }).data?.total
+  const failed = useAiInteractionsQuery({ status: 'FAILED', limit: 1 }).data?.total
+  const all = useAiInteractionsQuery({ limit: 1 }).data?.total
+  return [
+    { label: 'Awaiting decision', value: awaiting, tone: 'warn', sub: 'note proposals not applied or rejected' },
+    { label: 'Applied', value: applied, tone: 'good', sub: 'proposals you applied' },
+    { label: 'Rejected', value: rejected, tone: 'muted', sub: 'proposals you turned down' },
+    { label: 'Failed', value: failed, tone: 'bad', sub: 'model or validation errors' },
+    { label: 'All AI calls', value: all, sub: 'notes and exception summaries' },
+  ]
 }

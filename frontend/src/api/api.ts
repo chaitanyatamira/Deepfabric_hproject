@@ -1,6 +1,6 @@
 import { createApi, fetchBaseQuery, type BaseQueryFn, type FetchArgs, type FetchBaseQueryError } from '@reduxjs/toolkit/query/react'
 import type { RootState } from '../app/store'
-import { signedOut } from '../features/auth/authSlice'
+import { tokenRejected } from '../features/auth/authSlice'
 import type {
   AiFeature,
   AiInteraction,
@@ -154,7 +154,7 @@ const rawBaseQuery = fetchBaseQuery({
 /** A 401 means the token is gone or wrong: drop it so the app shows the sign-in screen. */
 const baseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (args, apiCtx, extra) => {
   const result = await rawBaseQuery(args, apiCtx, extra)
-  if (result.error?.status === 401) apiCtx.dispatch(signedOut())
+  if (result.error?.status === 401) apiCtx.dispatch(tokenRejected())
   return result
 }
 

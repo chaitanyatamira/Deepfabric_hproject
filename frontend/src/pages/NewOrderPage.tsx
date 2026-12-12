@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useCreateOrderMutation } from '../api/api'
 import type { Priority } from '../api/types'
 import { Field } from '../components/ActionDialog'
+import { PageHeader, SectionHeader } from '../components/ui'
 import { parseError } from '../lib/errors'
 import { useIdempotencyKey, useToast } from '../lib/hooks'
 import { useLookups } from '../lib/lookups'
@@ -68,10 +69,14 @@ export function NewOrderPage() {
 
   return (
     <div className="page narrow">
-      <header className="page-head">
-        <h1>New order</h1>
-      </header>
-      <form className="form card" onSubmit={(e) => e.preventDefault()}>
+      <PageHeader
+        crumbs={[{ label: 'Orders', to: '/orders' }, { label: 'New order' }]}
+        title="New order"
+        description="Save a draft to hold the order without stock, or confirm it to allocate supply and get a promise date for every line."
+      />
+      <form className="form" onSubmit={(e) => e.preventDefault()}>
+        <section className="panel panel-pad form">
+        <h2>Order</h2>
         <div className="grid-2">
           <Field label="Order number">
             <input value={orderNumber} onChange={(e) => setOrderNumber(e.target.value)} required maxLength={64} />
@@ -102,12 +107,15 @@ export function NewOrderPage() {
           </Field>
         </div>
 
-        <h2>Lines</h2>
-        <table className="table compact" aria-label="Order lines">
+        </section>
+        <section className="section">
+        <SectionHeader title="Lines" count={lines.length} />
+        <div className="table-wrap">
+        <table className="table table-compact" aria-label="Order lines">
           <thead>
             <tr>
               <th>SKU</th>
-              <th>Qty</th>
+              <th className="col-qty">Qty</th>
               <th>Preferred location</th>
               <th />
             </tr>
@@ -150,7 +158,7 @@ export function NewOrderPage() {
                 <td>
                   <button
                     type="button"
-                    className="btn btn-small"
+                    className="btn btn-sm btn-ghost"
                     disabled={lines.length === 1}
                     onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
                   >
@@ -161,19 +169,25 @@ export function NewOrderPage() {
             ))}
           </tbody>
         </table>
-        <button type="button" className="btn btn-small" onClick={() => setLines((ls) => [...ls, blankLine()])}>
-          Add line
-        </button>
+        </div>
+        <div>
+          <button type="button" className="btn btn-sm" onClick={() => setLines((ls) => [...ls, blankLine()])}>
+            + Add line
+          </button>
+        </div>
+        </section>
 
         {incomplete && <p className="text-bad small">Each line needs a SKU and a whole-number quantity above zero.</p>}
         {error && (
-          <div className="state state-error" role="alert">
-            {error}
+          <div className="alert alert-error" role="alert">
+            <span className="alert-icon" aria-hidden="true">!</span>
+            <div className="alert-text">{error}</div>
           </div>
         )}
 
-        <div className="actions">
-          <button type="button" className="btn" onClick={() => navigate('/orders')}>
+        <div className="actions form-actions">
+          <span className="muted small spacer">Drafts hold no stock. Confirming allocates supply and computes a promise date for every line.</span>
+          <button type="button" className="btn btn-ghost" onClick={() => navigate('/orders')}>
             Cancel
           </button>
           <button type="button" className="btn" disabled={!canSave || isLoading} onClick={() => submit(false)}>
@@ -188,9 +202,6 @@ export function NewOrderPage() {
             {isLoading ? 'Saving…' : 'Confirm & promise'}
           </button>
         </div>
-        <p className="muted small">
-          Drafts hold no stock. Confirming allocates supply and computes a promise date for every line.
-        </p>
       </form>
     </div>
   )

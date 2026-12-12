@@ -57,3 +57,23 @@ export function describeException(e: Pick<ExceptionItem, 'type' | 'details'>): s
       return String(e.type)
   }
 }
+
+/** Mirrors backend SEVERITY (RULES §9): 5 is the most urgent. */
+export const SEVERITY: Record<ExceptionType, number> = {
+  UNPROMISABLE: 5,
+  INBOUND_CANCELED: 5,
+  HIGH_PRI_NOT_ON_HAND: 4,
+  LATE_VS_REQUESTED: 4,
+  INBOUND_DELAYED: 3,
+  RECEIPT_OVERDUE: 3,
+  PROMISE_SLIPPED: 3,
+  BACKORDERED: 2,
+  OVERRIDE_UNSUPPORTED: 2,
+}
+
+export const SEVERITY_LABEL: Record<number, string> = { 5: 'Critical', 4: 'High', 3: 'Medium', 2: 'Low', 1: 'Info' }
+
+/** The most urgent type in a list (ties keep the first). */
+export function mostSevere(types: ExceptionType[]): ExceptionType | null {
+  return types.reduce<ExceptionType | null>((best, t) => (best == null || SEVERITY[t] > SEVERITY[best] ? t : best), null)
+}

@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Link, Navigate, Route, Routes } from 'react-router-dom'
 import { useAppSelector } from './app/hooks'
 import { Layout } from './components/Layout'
 import { LoginPage } from './features/auth/LoginPage'
@@ -31,7 +31,18 @@ export function App() {
         <Route path="audit" element={<AuditPage />} />
         <Route path="ai" element={<AiPage />} />
         <Route path="ai/interactions/:id" element={<AiInteractionPage />} />
-        <Route path="*" element={<div className="state state-empty">Page not found.</div>} />
+        <Route
+          path="*"
+          element={
+            <div className="empty">
+              <h1 className="sr-only">Page not found</h1>
+              <p>This page does not exist.</p>
+              <Link className="btn btn-sm" to="/orders">
+                Go to orders
+              </Link>
+            </div>
+          }
+        />
       </Route>
     </Routes>
   )

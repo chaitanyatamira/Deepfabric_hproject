@@ -3,23 +3,34 @@ interface Props {
   limit: number
   offset: number
   onChange: (offset: number) => void
+  noun?: string
 }
 
-export function Pagination({ total, limit, offset, onChange }: Props) {
-  if (total <= limit) return <div className="pager muted">{total} total</div>
+export function Pagination({ total, limit, offset, onChange, noun = 'result' }: Props) {
+  if (total <= limit) {
+    return (
+      <div className="pager">
+        <span className="pager-count">
+          {total} {total === 1 ? noun : `${noun}s`}
+        </span>
+      </div>
+    )
+  }
   const from = offset + 1
   const to = Math.min(offset + limit, total)
   return (
-    <div className="pager">
-      <span className="muted">
+    <nav className="pager" aria-label="Pagination">
+      <span className="pager-count">
         {from}–{to} of {total}
       </span>
-      <button className="btn btn-small" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
-        Previous
-      </button>
-      <button className="btn btn-small" disabled={to >= total} onClick={() => onChange(offset + limit)}>
-        Next
-      </button>
-    </div>
+      <div className="pager-buttons">
+        <button className="btn btn-sm" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
+          <span aria-hidden="true">‹ </span>Previous
+        </button>
+        <button className="btn btn-sm" disabled={to >= total} onClick={() => onChange(offset + limit)}>
+          Next<span aria-hidden="true"> ›</span>
+        </button>
+      </div>
+    </nav>
   )
 }

@@ -37,12 +37,27 @@ export function relDays(iso: string | null | undefined, today: string = todayIso
   return n > 0 ? `in ${n}d` : `${-n}d ago`
 }
 
-/** Full timestamps are shown in the viewer's local time. */
+/** Full timestamps, in the viewer's local time: 'Dec 11, 2026 · 2:53 PM'. One format app-wide (audit, AI, history). */
 export function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const dt = new Date(iso)
   if (Number.isNaN(dt.getTime())) return iso
-  return dt.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  const h = dt.getHours()
+  const time = `${h % 12 || 12}:${String(dt.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+  return `${MONTHS[dt.getMonth()]} ${dt.getDate()}, ${dt.getFullYear()} · ${time}`
+}
+
+/** Calendar day ('YYYY-MM-DD') of an instant in an IANA zone; the viewer's zone when none is given. */
+export function dayInZone(iso: string | Date, tz?: string | null): string {
+  const dt = typeof iso === 'string' ? new Date(iso) : iso
+  if (tz) {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt)
+    } catch {
+      /* unknown zone: fall back to the viewer's */
+    }
+  }
+  return todayIso(dt)
 }
 
 /** `<input type="datetime-local">` value -> ISO with the browser's offset (the API requires an aware datetime). */
@@ -59,3 +74,20 @@ export function isoToLocalInput(iso: string): string {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** Days a promise lands after the requested date (positive = late), or null when either is missing. */
+export function daysLate(requested: string | null | undefined, promised: string | null | undefined): number | null {
+  if (!requested || !promised) return null
+  return daysBetween(requested, promised)
+}
+
+/** '3d ago' style age for a full timestamp, measured in the viewer's calendar days. */
+export function age(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return ''
+  return relDays(todayIso(dt))
+}
+
+/** Server-written sentences carry ISO dates ('2026-12-29'); show them in the app's date format. */
+export const humanizeDates = (text: string) => text.replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (d) => fmtDate(d))

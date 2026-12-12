@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
 import { toastDismissed, type Toast } from '../features/ui/toastSlice'
 
+const KIND_LABEL = { success: 'Done', error: 'Failed', info: 'Note' } as const
+
 function Item({ t }: { t: Toast }) {
   const dispatch = useAppDispatch()
   useEffect(() => {
@@ -10,9 +12,12 @@ function Item({ t }: { t: Toast }) {
   }, [dispatch, t.id, t.kind])
   return (
     <div className={`toast toast-${t.kind}`} role="status">
-      <span>{t.message}</span>
+      <span className="toast-kind">{KIND_LABEL[t.kind]}</span>
+      <span className="toast-msg">{t.message}</span>
       <button className="icon-btn" aria-label="Dismiss" onClick={() => dispatch(toastDismissed(t.id))}>
-        ×
+        <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
       </button>
     </div>
   )

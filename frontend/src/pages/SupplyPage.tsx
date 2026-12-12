@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   useAdjustInventoryMutation,
   useBalancesQuery,
@@ -12,10 +13,12 @@ import {
 import type { Balance, Receipt, ReceiptStatus } from '../api/types'
 import { ActionDialog, Field } from '../components/ActionDialog'
 import { DataState } from '../components/DataState'
+import { IconChevronLeft, IconChevronRight, IconPlus, IconSliders, IconX } from '../components/icons'
 import { Pagination } from '../components/Pagination'
-import { Badge, StatusBadge } from '../components/ui'
-import { fmtDateTime, isoToLocalInput, localInputToIso } from '../lib/format'
+import { Badge, KpiStrip, Menu, PageHeader, SearchIcon, StatusBadge, TablePanel, type Kpi } from '../components/ui'
+import { fmtDate, fmtDateTime, isoToLocalInput, localInputToIso, plural, todayIso } from '../lib/format'
 import { useIdempotencyKey } from '../lib/hooks'
+import { useOpenReceipts } from '../lib/liveData'
 import { useLookups } from '../lib/lookups'
 
 type Dialog =
@@ -26,8 +29,19 @@ type Dialog =
 const ACTIVE: ReceiptStatus[] = ['PLANNED', 'IN_TRANSIT']
 const LIMIT = 25
 
+const isOpen = (r: Receipt) => r.status === 'PLANNED' || r.status === 'IN_TRANSIT'
+/** Overdue = open and its arrival day is before today at its location (as the planner flags RECEIPT_OVERDUE). */
+function useReceiptDays() {
+  const { arrivalDay, locToday, arrivalText } = useLookups()
+  return { arrivalDay, arrivalText, isOverdue: (r: Receipt) => isOpen(r) && arrivalDay(r) < locToday(r.location_id) }
+}
+
 export function SupplyPage() {
   const { skus, locations, locCode, skuCode } = useLookups()
+  const { arrivalDay, arrivalText, isOverdue } = useReceiptDays()
+  const [sp, setSp] = useSearchParams()
+  const overdueOnly = sp.get('view') === 'overdue'
+  const [day, setDay] = useState<string | null>(null)
   const [statusSet, setStatusSet] = useState<'active' | 'all'>('active')
   const [skuId, setSkuId] = useState('')
   const [locId, setLocId] = useState('')
@@ -38,170 +52,283 @@ export function SupplyPage() {
   const filters = { sku_id: skuId ? Number(skuId) : undefined, location_id: locId ? Number(locId) : undefined }
   const receipts = useReceiptsQuery({ ...filters, status: statusSet === 'active' ? ACTIVE : [], q: q || undefined, limit: LIMIT, offset })
   const balances = useBalancesQuery(filters)
+  const open = useOpenReceipts()
+  // Day / overdue views are cut from the full open book (one page holds all of it), then narrowed by the toolbar filters.
+  const focused = day != null || overdueOnly
+  const focusedRows = useMemo(() => {
+    if (!focused) return []
+    const needle = q.trim().toLowerCase()
+    return (open.data?.items ?? [])
+      .filter((r) => (day ? arrivalDay(r) === day : isOverdue(r)))
+      .filter((r) => (!filters.sku_id || r.sku_id === filters.sku_id) && (!filters.location_id || r.location_id === filters.location_id))
+      .filter((r) => !needle || r.receipt_number.toLowerCase().includes(needle))
+      .sort((a, b) => a.expected_arrival_time.localeCompare(b.expected_arrival_time))
+  }, [focused, day, open.data, q, skuId, locId, arrivalDay, isOverdue])
+  const rows = focused ? focusedRows : receipts.data?.items
+  const clearFocus = () => {
+    setDay(null)
+    if (overdueOnly) {
+      const next = new URLSearchParams(sp)
+      next.delete('view')
+      setSp(next, { replace: true })
+    }
+  }
+  const pickDay = (d: string | null) => {
+    setDay(d)
+    if (overdueOnly) {
+      const next = new URLSearchParams(sp)
+      next.delete('view')
+      setSp(next, { replace: true })
+    }
+  }
+
+  const s = open.stats
+  const known = <T,>(v: T) => (s.complete ? v : undefined)
+  const kpis: Kpi[] = [
+    { label: 'Inbound open', value: s.total, sub: s.complete ? `${s.units.toLocaleString()} units inbound` : undefined },
+    { label: 'In transit', value: known(s.inTransit), sub: s.complete && s.total != null ? `of ${s.total} open receipts` : undefined },
+    { label: 'Arriving next 7 days', value: known(s.thisWeek), tone: 'good', sub: s.complete ? `${plural(s.waitingLines, 'order line')} waiting` : undefined },
+    { label: 'Delayed', value: known(s.delayed), tone: 'warn', sub: 'ETA moved later than planned' },
+    { label: 'Overdue', value: known(s.overdue), tone: 'bad', sub: 'past ETA, not received', to: '/supply?view=overdue' },
+  ]
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Supply</h1>
-        <div className="actions">
-          <button className="btn" onClick={() => setDialog({ kind: 'adjust' })}>
-            Adjust stock
-          </button>
-          <button className="btn btn-primary" onClick={() => setDialog({ kind: 'new' })}>
-            New receipt
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        title="Supply"
+        description="Inbound receipts and stock on hand that promises are built from. Changing a receipt re-plans every order that depends on it; preview first."
+        actions={
+          <>
+            <button className="btn" onClick={() => setDialog({ kind: 'adjust' })}>
+              <IconSliders /> Adjust stock
+            </button>
+            <button className="btn btn-primary" onClick={() => setDialog({ kind: 'new' })}>
+              <IconPlus /> New receipt
+            </button>
+          </>
+        }
+      />
 
-      <section className="filters">
-        <label className="field inline">
-          <span className="field-label">SKU</span>
-          <select value={skuId} onChange={(e) => (setSkuId(e.target.value), setOffset(0))}>
-            <option value="">All</option>
-            {skus.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.sku_code}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field inline">
-          <span className="field-label">Location</span>
-          <select value={locId} onChange={(e) => (setLocId(e.target.value), setOffset(0))}>
-            <option value="">All</option>
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.code}
-              </option>
-            ))}
-          </select>
-        </label>
-      </section>
+      <KpiStrip label="Supply summary" items={kpis} />
 
-      <section className="card">
-        <h2>On hand</h2>
-        <DataState
-          isLoading={balances.isLoading}
-          error={balances.error}
-          onRetry={balances.refetch}
-          isEmpty={balances.data?.length === 0}
-          empty="No stock recorded. Receive a receipt or adjust stock to add some."
-        >
-          <table className="table compact" aria-label="On-hand balances">
-            <thead>
-              <tr>
-                <th>SKU</th>
-                <th>Location</th>
-                <th>On hand</th>
-                <th title="Released to shipments, not yet shipped">Hard reserved</th>
-                <th>Free</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {balances.data?.map((b) => (
-                <tr key={`${b.sku_id}-${b.location_id}`}>
-                  <td>{skuCode(b.sku_id)}</td>
-                  <td>{locCode(b.location_id)}</td>
-                  <td>{b.on_hand}</td>
-                  <td>{b.hard_reserved}</td>
-                  <td>
-                    <strong>{b.free_on_hand}</strong>
-                  </td>
-                  <td>
-                    <button className="btn btn-small" onClick={() => setDialog({ kind: 'adjust', b })}>
-                      Adjust
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </DataState>
-      </section>
+      <div className="with-aside wide-aside">
+        <div className="stack">
+          <TablePanel
+            label="Inbound receipts"
+            title={
+              focused ? (
+                <>
+                  {day ? `Arriving ${fmtDate(day)}` : 'Overdue receipts'}
+                  <button className="chip on chip-clear" onClick={clearFocus} aria-label={day ? 'Show all receipts' : 'Clear overdue filter'}>
+                    {day ? 'Day' : 'Overdue'} <IconX size={12} />
+                  </button>
+                </>
+              ) : (
+                'Inbound receipts'
+              )
+            }
+            count={focused ? (open.data ? plural(focusedRows.length, 'receipt') : undefined) : receipts.data ? plural(receipts.data.total, 'receipt') : undefined}
+            tools={
+              <>
+                <label className="search">
+                  <SearchIcon />
+                  <input type="search" placeholder="Receipt #" aria-label="Search receipts" value={q} onChange={(e) => (setQ(e.target.value), setOffset(0))} />
+                </label>
+                <label className="field">
+                  <span className="sr-only">SKU</span>
+                  <select value={skuId} onChange={(e) => (setSkuId(e.target.value), setOffset(0))} aria-label="SKU">
+                    <option value="">All SKUs</option>
+                    {skus.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.sku_code}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="sr-only">Location</span>
+                  <select value={locId} onChange={(e) => (setLocId(e.target.value), setOffset(0))} aria-label="Location">
+                    <option value="">All locations</option>
+                    {locations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.code}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!focused && (
+                  <span className="toggle-group" role="group" aria-label="Receipt status">
+                    {(['active', 'all'] as const).map((v) => (
+                      <button key={v} type="button" className={`toggle ${statusSet === v ? 'on' : ''}`} aria-pressed={statusSet === v} onClick={() => (setStatusSet(v), setOffset(0))}>
+                        {v === 'active' ? 'Open' : 'All'}
+                      </button>
+                    ))}
+                  </span>
+                )}
+                {(skuId || locId || q) && (
+                  <button className="btn btn-ghost btn-sm" onClick={() => (setSkuId(''), setLocId(''), setQ(''), setOffset(0))}>
+                    Clear filters
+                  </button>
+                )}
+              </>
+            }
+          >
+            <DataState
+              isLoading={focused ? open.isLoading : receipts.isLoading}
+              error={focused ? open.error : receipts.error}
+              onRetry={focused ? open.refetch : receipts.refetch}
+              isEmpty={rows?.length === 0}
+              empty={
+                day
+                  ? `No open receipts arrive on ${fmtDate(day)}${skuId || locId || q ? ' with these filters' : ''}.`
+                  : overdueOnly
+                    ? 'Nothing overdue. Every open receipt is still before its expected arrival.'
+                    : q || skuId || locId
+                      ? 'No receipts match these filters.'
+                      : 'Nothing inbound. Create a receipt when a PO is placed.'
+              }
+            >
+              <div className={`table-wrap ${!focused && receipts.isFetching ? 'refreshing' : ''}`}>
+                <table className="table" aria-label="Receipts">
+                  <thead>
+                    <tr>
+                      <th>Receipt</th>
+                      <th>SKU</th>
+                      <th>Location</th>
+                      <th className="num">Qty</th>
+                      <th>Status</th>
+                      <th>Arrives</th>
+                      <th className="num" title="Open order lines planned against this receipt">
+                        Waiting
+                      </th>
+                      <th>
+                        <span className="sr-only">Row actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows?.map((r) => {
+                      const o = isOpen(r)
+                      const overdue = isOverdue(r)
+                      return (
+                        <tr key={r.id} className={`${o ? '' : 'dim'} ${day && arrivalDay(r) === day ? 'row-selected' : ''}`}>
+                          <td className="mono strong">{r.receipt_number}</td>
+                          <td className="mono">{skuCode(r.sku_id)}</td>
+                          <td>{locCode(r.location_id)}</td>
+                          <td className="num">
+                            {r.status === 'RECEIVED' && r.received_qty != null && r.received_qty !== r.quantity ? (
+                              <>
+                                {r.received_qty} <span className="muted">of {r.quantity}</span>
+                              </>
+                            ) : (
+                              r.quantity
+                            )}
+                          </td>
+                          <td>
+                            <StatusBadge status={r.status} />
+                          </td>
+                          <td className="nowrap">
+                            <span className={overdue ? 'text-bad strong' : ''}>{fmtDate(arrivalDay(r))}</span>
+                            {overdue && (
+                              <>
+                                {' '}
+                                <Badge tone="bad">overdue</Badge>
+                              </>
+                            )}
+                            {r.is_delayed && o && r.original_expected_arrival !== r.expected_arrival_time && (
+                              <>
+                                {' '}
+                                <Badge tone="warn">delayed</Badge>
+                                <span className="sub">was {arrivalText(r.original_expected_arrival, r.location_id)}</span>
+                              </>
+                            )}
+                            {r.status === 'CANCELED' && r.cancel_reason && <span className="sub">Canceled: {r.cancel_reason}</span>}
+                          </td>
+                          <td className="num">{r.dependent_lines || <span className="muted">—</span>}</td>
+                          <td>
+                            <div className="row-actions">
+                              {o && (
+                                <Menu label="Actions">
+                                  <button onClick={() => setDialog({ kind: 'receive', r })}>Receive…</button>
+                                  <button onClick={() => setDialog({ kind: 'expedite', r })}>Expedite…</button>
+                                  <button onClick={() => setDialog({ kind: 'edit', r })}>Edit date / qty / status…</button>
+                                  <hr />
+                                  <button className="danger" onClick={() => setDialog({ kind: 'cancel', r })}>
+                                    Cancel receipt…
+                                  </button>
+                                </Menu>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {!focused && receipts.data && (
+                <div className="panel-foot">
+                  <Pagination total={receipts.data.total} limit={LIMIT} offset={offset} noun="receipt" onChange={setOffset} />
+                </div>
+              )}
+            </DataState>
+          </TablePanel>
 
-      <section className="card">
-        <div className="section-head">
-          <h2>Receipts</h2>
-          <div className="filters">
-            <input type="search" placeholder="Receipt #" aria-label="Search receipts" value={q} onChange={(e) => (setQ(e.target.value), setOffset(0))} />
-            <select aria-label="Receipt status" value={statusSet} onChange={(e) => (setStatusSet(e.target.value as 'active' | 'all'), setOffset(0))}>
-              <option value="active">Inbound (planned + in transit)</option>
-              <option value="all">All</option>
-            </select>
-          </div>
-        </div>
-        <DataState
-          isLoading={receipts.isLoading}
-          error={receipts.error}
-          onRetry={receipts.refetch}
-          isEmpty={receipts.data?.items.length === 0}
-          empty="No receipts match."
-        >
-          <table className="table" aria-label="Receipts">
-            <thead>
-              <tr>
-                <th>Receipt</th>
-                <th>SKU</th>
-                <th>Location</th>
-                <th>Qty</th>
-                <th>Status</th>
-                <th>Expected arrival</th>
-                <th title="Open order lines planned against this receipt">Lines depending</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {receipts.data?.items.map((r) => {
-                const open = r.status === 'PLANNED' || r.status === 'IN_TRANSIT'
-                return (
-                  <tr key={r.id} className={open ? '' : 'dim'}>
-                    <td>{r.receipt_number}</td>
-                    <td>{skuCode(r.sku_id)}</td>
-                    <td>{locCode(r.location_id)}</td>
-                    <td>
-                      {r.status === 'RECEIVED' && r.received_qty != null && r.received_qty !== r.quantity
-                        ? `${r.received_qty} of ${r.quantity}`
-                        : r.quantity}
-                    </td>
-                    <td>
-                      <StatusBadge status={r.status} />
-                    </td>
-                    <td>
-                      {fmtDateTime(r.expected_arrival_time)}
-                      {r.is_delayed && open && (
-                        <div>
-                          <Badge tone="warn" title={`Originally ${fmtDateTime(r.original_expected_arrival)}`}>
-                            delayed
-                          </Badge>
-                        </div>
-                      )}
-                    </td>
-                    <td>{r.dependent_lines || ''}</td>
-                    <td className="row-actions">
-                      {open && (
-                        <details className="menu">
-                          <summary className="btn btn-small">Actions</summary>
-                          <div className="menu-items">
-                            <button onClick={() => setDialog({ kind: 'receive', r })}>Receive</button>
-                            <button onClick={() => setDialog({ kind: 'edit', r })}>Edit date / qty / status</button>
-                            <button onClick={() => setDialog({ kind: 'expedite', r })}>Expedite</button>
-                            <button className="danger" onClick={() => setDialog({ kind: 'cancel', r })}>
-                              Cancel receipt
+          <TablePanel label="Inventory on hand" title="Inventory on hand" count={balances.data ? plural(balances.data.length, 'balance') : undefined}>
+            <DataState
+              isLoading={balances.isLoading}
+              error={balances.error}
+              onRetry={balances.refetch}
+              isEmpty={balances.data?.length === 0}
+              empty="No stock recorded. Receive a receipt or adjust stock to add some."
+              rows={4}
+            >
+              <div className="table-wrap">
+                <table className="table table-compact" aria-label="On-hand balances">
+                  <thead>
+                    <tr>
+                      <th>SKU</th>
+                      <th>Location</th>
+                      <th className="num">On hand</th>
+                      <th className="num" title="Released to shipments, not yet shipped">
+                        Reserved
+                      </th>
+                      <th className="num" title="On hand minus reserved: what the engine can allocate">
+                        Free
+                      </th>
+                      <th>
+                        <span className="sr-only">Row actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {balances.data?.map((b) => (
+                      <tr key={`${b.sku_id}-${b.location_id}`}>
+                        <td className="mono">{skuCode(b.sku_id)}</td>
+                        <td>{locCode(b.location_id)}</td>
+                        <td className="num">{b.on_hand}</td>
+                        <td className="num">{b.hard_reserved || <span className="muted">0</span>}</td>
+                        <td className="num strong">{b.free_on_hand}</td>
+                        <td>
+                          <div className="row-actions">
+                            <button className="btn btn-sm btn-ghost" onClick={() => setDialog({ kind: 'adjust', b })}>
+                              Adjust
                             </button>
                           </div>
-                        </details>
-                      )}
-                      {r.status === 'CANCELED' && r.cancel_reason && <span className="muted small">{r.cancel_reason}</span>}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-          {receipts.data && <Pagination total={receipts.data.total} limit={LIMIT} offset={offset} onChange={setOffset} />}
-        </DataState>
-      </section>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </DataState>
+          </TablePanel>
+        </div>
+
+        <aside className="aside" aria-label="Arrivals">
+          <ArrivalsCalendar receipts={open.data?.items} complete={s.complete} selected={day} onSelect={pickDay} />
+        </aside>
+      </div>
 
       {dialog?.kind === 'new' && <NewReceiptDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'edit' && <EditReceiptDialog r={dialog.r} onClose={() => setDialog(null)} />}
@@ -210,6 +337,144 @@ export function SupplyPage() {
       {dialog?.kind === 'receive' && <ReceiveDialog r={dialog.r} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'adjust' && <AdjustDialog b={dialog.b} onClose={() => setDialog(null)} />}
     </div>
+  )
+}
+
+const DOW = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** Month view of open receipts by expected arrival day. Clicking a day filters the receipts table to it. */
+function ArrivalsCalendar({
+  receipts,
+  complete,
+  selected,
+  onSelect,
+}: {
+  receipts: Receipt[] | undefined
+  complete: boolean
+  selected: string | null
+  onSelect: (day: string | null) => void
+}) {
+  const { skuCode, locCode } = useLookups()
+  const { arrivalDay, isOverdue } = useReceiptDays()
+  const today = todayIso()
+  const [month, setMonth] = useState(() => {
+    const d = new Date()
+    return { y: d.getFullYear(), m: d.getMonth() }
+  })
+  const byDay = useMemo(() => {
+    const m = new Map<string, Receipt[]>()
+    for (const r of receipts ?? []) {
+      const k = arrivalDay(r)
+      m.set(k, [...(m.get(k) ?? []), r])
+    }
+    return m
+  }, [receipts, arrivalDay])
+
+  const first = new Date(month.y, month.m, 1)
+  const daysInMonth = new Date(month.y, month.m + 1, 0).getDate()
+  const cells: (string | null)[] = [...Array(first.getDay()).fill(null)]
+  for (let d = 1; d <= daysInMonth; d++) cells.push(todayIso(new Date(month.y, month.m, d)))
+  const shift = (n: number) => setMonth(({ y, m }) => ({ y: m + n < 0 ? y - 1 : m + n > 11 ? y + 1 : y, m: (m + n + 12) % 12 }))
+
+  // Without a selection, show what lands next (including anything already overdue).
+  const list = selected
+    ? (byDay.get(selected) ?? [])
+    : [...(receipts ?? [])].sort((a, b) => a.expected_arrival_time.localeCompare(b.expected_arrival_time)).slice(0, 5)
+  return (
+    <section className="aside-panel">
+      <div className="cal-head">
+        <h2>
+          Arrivals <span className="muted">· {MONTH_NAMES[month.m]} {month.y}</span>
+        </h2>
+        <span className="cal-nav">
+          <button className="icon-btn" onClick={() => shift(-1)} aria-label="Previous month">
+            <IconChevronLeft />
+          </button>
+          <button className="icon-btn" onClick={() => shift(1)} aria-label="Next month">
+            <IconChevronRight />
+          </button>
+        </span>
+      </div>
+      <div className="cal-grid" role="group" aria-label={`Open receipt arrivals, ${MONTH_NAMES[month.m]} ${month.y}`}>
+        {DOW.map((d) => (
+          <div key={d} className="cal-dow" aria-hidden="true">
+            {d}
+          </div>
+        ))}
+        {cells.map((k, i) => {
+          if (!k) return <span key={`e${i}`} />
+          const rs = byDay.get(k) ?? []
+          const late = rs.some((r) => isOverdue(r) || r.is_delayed)
+          const label = `${fmtDate(k)}${k === today ? ' (today)' : ''}: ${rs.length ? plural(rs.length, 'receipt') : 'no receipts'}${late ? ', overdue or delayed' : ''}`
+          return (
+            <button
+              key={k}
+              type="button"
+              className={`cal-day ${k === today ? 'today' : ''} ${k === selected ? 'selected' : ''}`}
+              aria-pressed={k === selected}
+              aria-label={label}
+              title={label}
+              onClick={() => onSelect(k === selected ? null : k)}
+            >
+              {Number(k.slice(8))}
+              {rs.length > 0 && <span className={`dot ${late ? 'late' : ''}`} />}
+            </button>
+          )
+        })}
+      </div>
+      <div className="cal-legend" aria-hidden="true">
+        <span>
+          <i className="sel" />
+          Selected
+        </span>
+        <span>
+          <i className="arr" />
+          Arrivals
+        </span>
+        <span>
+          <i className="late" />
+          Overdue / delayed
+        </span>
+      </div>
+      <div className="cal-selected" aria-live="polite">
+        <h3>
+          {selected ? (
+            <>
+              <span className="accent">Selected</span> · {fmtDate(selected)} · {plural(list.length, 'receipt')}
+            </>
+          ) : (
+            'Next arrivals'
+          )}
+          {selected && (
+            <button className="btn btn-ghost btn-sm push-right" onClick={() => onSelect(null)}>
+              Clear
+            </button>
+          )}
+        </h3>
+        {!receipts ? (
+          <p className="muted small">Loading…</p>
+        ) : list.length === 0 ? (
+          <p className="muted small">{selected ? 'Nothing arrives this day.' : 'No open receipts.'}</p>
+        ) : (
+          <ul className="cal-list">
+            {list.map((r) => (
+              <li key={r.id}>
+                <span>
+                  <span className="mono strong">{r.receipt_number}</span>{' '}
+                  <span className="muted">
+                    {r.quantity} × {skuCode(r.sku_id)} → {locCode(r.location_id)}
+                  </span>
+                  {!selected && <span className="sub">{fmtDate(arrivalDay(r))}</span>}
+                </span>
+                {isOverdue(r) ? <Badge tone="bad">overdue</Badge> : r.is_delayed ? <Badge tone="warn">delayed</Badge> : <StatusBadge status={r.status} />}
+              </li>
+            ))}
+          </ul>
+        )}
+        {!complete && receipts && <p className="muted small">Showing the first {receipts.length} open receipts.</p>}
+      </div>
+    </section>
   )
 }
 
@@ -321,7 +586,11 @@ function EditReceiptDialog({ r, onClose }: { r: Receipt; onClose: () => void }) 
       <Field label="Reason (optional)">
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
       </Field>
-      {r.dependent_lines > 0 && <p className="text-warn small">{r.dependent_lines} order line(s) depend on this receipt.</p>}
+      {r.dependent_lines > 0 && (
+        <div className="alert alert-warn" role="note">
+          {r.dependent_lines} order line(s) depend on this receipt. Preview to see how their promises move.
+        </div>
+      )}
     </ActionDialog>
   )
 }
@@ -343,7 +612,10 @@ function ExpediteDialog({ r, onClose }: { r: Receipt; onClose: () => void }) {
       preview={() => expedite({ id: r.id, body, dryRun: true }).unwrap()}
       apply={() => expedite({ id: r.id, body }).unwrap()}
     >
-      <p>Currently expected {fmtDateTime(r.expected_arrival_time)}. Choose an earlier arrival.</p>
+      <div className="consequence">
+        Currently expected <strong>{fmtDateTime(r.expected_arrival_time)}</strong>. Choose an earlier arrival; orders waiting on it
+        may get earlier promises.
+      </div>
       <Field label="New arrival">
         <input type="datetime-local" value={eta} onChange={(e) => setEta(e.target.value)} autoFocus />
       </Field>
@@ -371,13 +643,18 @@ function CancelReceiptDialog({ r, onClose }: { r: Receipt; onClose: () => void }
       preview={() => cancel({ id: r.id, body, dryRun: true }).unwrap()}
       apply={() => cancel({ id: r.id, body }).unwrap()}
     >
-      {r.dependent_lines > 0 ? (
-        <p className="text-warn">
-          {r.dependent_lines} order line(s) are planned against this receipt. Preview to see their new promises.
-        </p>
-      ) : (
-        <p>No orders depend on this receipt.</p>
-      )}
+      <div className="consequence">
+        Removes <strong>{r.quantity} units</strong> of inbound supply.{' '}
+        {r.dependent_lines > 0 ? (
+          <>
+            <strong>{r.dependent_lines} order line(s)</strong> are planned against it and will be re-planned, likely later. Preview to
+            see their new promises.
+          </>
+        ) : (
+          'No orders depend on this receipt.'
+        )}{' '}
+        This cannot be undone.
+      </div>
       <Field label="Reason (required)">
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} autoFocus />
       </Field>
@@ -387,6 +664,7 @@ function CancelReceiptDialog({ r, onClose }: { r: Receipt; onClose: () => void }
 
 function ReceiveDialog({ r, onClose }: { r: Receipt; onClose: () => void }) {
   const [receive] = useReceiveReceiptMutation()
+  const { locCode } = useLookups()
   const [qty, setQty] = useState(String(r.quantity))
   const n = Number(qty)
   return (
@@ -399,10 +677,10 @@ function ReceiveDialog({ r, onClose }: { r: Receipt; onClose: () => void }) {
       successMessage={`Received ${n} units.`}
       apply={() => receive({ id: r.id, received_qty: n === r.quantity ? undefined : n }).unwrap()}
     >
-      <p>
-        Adds the received quantity to on-hand stock. Receiving the same receipt twice is safe — the second attempt changes
-        nothing.
-      </p>
+      <div className="consequence">
+        Adds the received quantity to <strong>on-hand stock at {locCode(r.location_id)}</strong> and closes the receipt. Orders
+        waiting on it move to on-hand. Receiving twice is safe: the second attempt changes nothing.
+      </div>
       <Field label="Quantity received" hint={`Expected ${r.quantity}. A different amount is recorded as received short/over.`}>
         <input type="number" min={1} step={1} value={qty} onChange={(e) => setQty(e.target.value)} autoFocus />
       </Field>

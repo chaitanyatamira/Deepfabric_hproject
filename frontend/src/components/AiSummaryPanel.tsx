@@ -4,7 +4,6 @@ import { useExceptionSummaryMutation } from '../api/api'
 import type { AiActionKind, ExceptionSummaryResult, OrderDetail, OrderLine } from '../api/types'
 import { parseError } from '../lib/errors'
 import { fmtDateTime } from '../lib/format'
-import { Badge } from './ui'
 
 /** The line dialogs a suggestion can open. The planner still previews and confirms there. */
 export type SuggestedDialog = 'reassign' | 'release' | 'override'
@@ -50,33 +49,35 @@ export function AiSummaryPanel({ order, onOpen }: Props) {
   const s = result?.summary
 
   return (
-    <section className="card ai-panel" aria-label="AI exception summary">
-      <div className="section-head">
-        <h2>
-          AI summary <Badge tone="accent">advisory</Badge>
-        </h2>
-        <button className="btn btn-small" onClick={run} disabled={isLoading}>
+    <section className="ai-panel" aria-label="AI exception summary">
+      <div className="ai-bar">
+        <span className="ai-title">AI summary</span>
+        <span className="advisory">Advisory</span>
+        <span className="ai-note">
+          {result
+            ? `Generated ${fmtDateTime(result.generated_at)}. Suggestions open the normal dialogs; nothing changes until you confirm there.`
+            : "Explains what happened, the current plan and next best actions from this order's data. It changes nothing."}
+        </span>
+        <button className="btn btn-sm" onClick={run} disabled={isLoading}>
           {isLoading ? 'Thinking…' : result ? 'Regenerate' : 'Explain with AI'}
         </button>
       </div>
-      {!result && !error && !isLoading && (
-        <p className="muted small">
-          Explains what happened, the current plan and next best actions, from this order's data. It changes nothing.
-        </p>
-      )}
       {error && (
-        <div className="state state-error" role="alert">
-          {error}
+        <div className="ai-body">
+          <div className="alert alert-error" role="alert">
+            <span className="alert-icon" aria-hidden="true">!</span>
+            <div className="alert-text">{error}</div>
+          </div>
         </div>
       )}
       {s && result && (
-        <div className="ai-summary">
+        <div className="ai-body ai-summary">
           <p className="ai-headline">{s.headline}</p>
           {s.unverified_references.length > 0 && (
-            <p className="text-warn small" role="note">
-              Check these: {s.unverified_references.join(', ')} {s.unverified_references.length === 1 ? 'is' : 'are'} not in
-              the order's data.
-            </p>
+            <div className="alert alert-warn" role="note">
+              Check these: {s.unverified_references.join(', ')} {s.unverified_references.length === 1 ? 'is' : 'are'} not in the
+              order's data.
+            </div>
           )}
           <div className="grid-2">
             <div>
@@ -89,8 +90,8 @@ export function AiSummaryPanel({ order, onOpen }: Props) {
             </div>
           </div>
           {s.next_best_actions.length > 0 && (
-            <>
-              <h3>Next best actions</h3>
+            <div>
+              <h3>Suggested next steps</h3>
               <ol className="ai-actions">
                 {s.next_best_actions.map((a, i) => {
                   const dialog = DIALOG_FOR[a.kind]
@@ -98,17 +99,21 @@ export function AiSummaryPanel({ order, onOpen }: Props) {
                   return (
                     <li key={i}>
                       <div>
-                        <Badge tone="info">{KIND_LABEL[a.kind]}</Badge> <strong>{a.action}</strong>
-                        {a.line_no != null && <span className="muted"> · line {a.line_no}</span>}
+                        <strong>{a.action}</strong>
+                        <span className="muted">
+                          {' '}
+                          · {KIND_LABEL[a.kind]}
+                          {a.line_no != null && <> · line {a.line_no}</>}
+                        </span>
                         <div className="muted small">{a.why}</div>
                       </div>
                       {dialog && line && (
-                        <button className="btn btn-small" onClick={() => onOpen(dialog, line)}>
+                        <button className="btn btn-sm" onClick={() => onOpen(dialog, line)}>
                           Open…
                         </button>
                       )}
                       {a.kind === 'EXPEDITE_RECEIPT' && (
-                        <Link className="btn btn-small" to="/supply">
+                        <Link className="btn btn-sm" to="/supply">
                           Go to supply
                         </Link>
                       )}
@@ -116,11 +121,10 @@ export function AiSummaryPanel({ order, onOpen }: Props) {
                   )
                 })}
               </ol>
-            </>
+            </div>
           )}
-          <p className="muted small">
-            Generated {fmtDateTime(result.generated_at)} by {result.model} ·{' '}
-            <Link to={`/ai/interactions/${result.interaction_id}`}>see prompt &amp; data</Link>
+          <p className="ai-meta">
+            Model {result.model} · <Link to={`/ai/interactions/${result.interaction_id}`}>see prompt &amp; data</Link>
           </p>
         </div>
       )}

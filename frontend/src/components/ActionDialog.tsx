@@ -64,7 +64,10 @@ export function ActionDialog(p: Props) {
       wide={!!changes?.length}
       footer={
         <>
-          <button className="btn" onClick={p.onClose}>
+          {p.preview && !changes && (
+            <span className="modal-foot-hint">Preview shows which orders' promises would move.</span>
+          )}
+          <button className="btn btn-ghost" onClick={p.onClose}>
             Close
           </button>
           {p.preview && (
@@ -93,12 +96,13 @@ export function ActionDialog(p: Props) {
         <button type="submit" hidden />
       </form>
       {error && (
-        <div className="state state-error" role="alert">
-          {error}
+        <div className="alert alert-error" role="alert">
+          <span className="alert-icon" aria-hidden="true">!</span>
+          <div className="alert-text">{error}</div>
         </div>
       )}
       {changes && (
-        <section className="preview">
+        <section className="preview" aria-label="Impact preview">
           <h3>Impact preview</h3>
           <PlanChanges changes={changes} />
         </section>
