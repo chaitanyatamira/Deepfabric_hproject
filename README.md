@@ -90,6 +90,10 @@ engine tests still run.
 
 ## Architecture
 
+
+<img width="3200" height="1800" alt="architecture" src="https://github.com/user-attachments/assets/6d04f2b7-16ab-4548-a297-7c9cbbb8febf" />
+
+
 ```
 React (RTK Query) ──HTTP/JSON──> FastAPI routes ──> Executor ──> services ──> engine (pure)
                                                    (tx, retry,   (locks,      allocate(), atp(),
