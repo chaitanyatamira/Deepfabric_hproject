@@ -84,226 +84,431 @@ alembic upgrade head --sql      # print the DDL without a database
 
 ## 4. Tables
 
-The tables below list the columns that carry a rule. Every column, with its type, is in
-[schema.sql](schema.sql). Most tables also have an `id` primary key plus `created_at` and `updated_at`
-(UTC). The exceptions:
+### How to read these tables
 
-| Table | Key | Timestamps |
+Each table below starts with **what one row means**, then lists **every column**. Words used in the
+"Type" column:
+
+| Word | Meaning |
+|---|---|
+| **PK** (primary key) | The column that identifies the row. No two rows share it. |
+| **FK → table** (foreign key) | Points to a row in another table, e.g. `sku_id` → `skus.id`. The database refuses an id that doesn't exist. |
+| **UNIQUE** | No two rows may have the same value. |
+| **NULL** | The column may be empty. If it isn't marked NULL, a value is required. |
+| **ENUM(…)** | Only the listed values are allowed. |
+| **generated** | Calculated by MySQL from other columns. Nothing writes it directly, so it can never be wrong. |
+| **UTC time** | A `DATETIME(6)` stored in UTC (microsecond precision). |
+| **date** | A calendar `DATE` in the location's own timezone. |
+| `version` | Starts at 1 and goes up on every edit. An edit sent with an old version is refused with `409 stale_version`, so two people can't overwrite each other (RULES §10). |
+| `created_at` / `updated_at` | UTC time the row was created / last changed. Filled in by MySQL. |
+
+The tables are grouped the way data flows: **master data → supply → demand → plan → control**.
+
+---
+
+### Master data
+
+#### 4.1 `users`: who can use the app
+
+**One row = one person who can sign in.** The table exists so that every action records **who** did
+it (RULES §10). Sign-in is a stub: the user sends a token, the backend hashes it with SHA-256 and
+looks the hash up here.
+
+| Column | Type | Meaning |
 |---|---|---|
-| `inventory_balances` | `(sku_id, location_id)` | `updated_at` only |
-| `idempotency_keys` | `(user_id, idem_key)` | `created_at`, `expires_at` |
-| `inventory_ledger`, `receipt_history` | `id` | `created_at` only (append-only) |
-| `audit_log` | `id` | `occurred_at` only (append-only) |
-| `exceptions` | `id` | `first_detected_at`, `last_evaluated_at`, `acknowledged_at`, `resolved_at` |
+| `id` | PK | User number. Other tables store it as `actor_id`, `created_by`, `override_by`, `acknowledged_by`, `decided_by` |
+| `username` | text, UNIQUE | Login name, e.g. `planner` |
+| `display_name` | text | Name shown in the UI and audit log, e.g. `Demo Planner` |
+| `role` | ENUM(`PLANNER`, `SUPPORT`, `ADMIN`) | The user's job. Stored, **not enforced yet** |
+| `api_token_hash` | text, UNIQUE | SHA-256 of the sign-in token. The token itself is never stored |
+| `is_active` | true/false | `false` blocks sign-in (401) without deleting the user, so their history stays linked |
+| `created_at`, `updated_at` | UTC time | |
 
-### 4.1 `users`
-The stub auth table. The table exists so that every audit row, ledger row, override and AI decision
-records **who** did it. Supports RULES §10 (actor).
+There is no `version`: the app has no screen that edits users. Actions the **system** takes by itself
+(the hourly replan, the ETA feed) store an empty (`NULL`) actor instead of a user.
 
-| Column | Rule |
-|---|---|
-| `id` | Referenced as `actor_id`, `created_by`, `override_by`, `acknowledged_by`, `decided_by` and more |
-| `username` UNIQUE | Login name, e.g. `planner` |
-| `display_name` | Name shown in the UI and audit log |
-| `role` ENUM(`PLANNER`,`SUPPORT`,`ADMIN`) | Stored, not enforced yet (stub auth) |
-| `api_token_hash` UNIQUE | sha256 of the bearer token. A request's token is hashed and looked up here; the token itself is never stored. |
-| `is_active` | `false` blocks sign-in (401) without deleting the user, so their history stays linked |
-| `created_at`, `updated_at` | UTC |
+#### 4.2 `locations`: warehouses
 
-There is no `version` column: the app has no screen that edits users.
-System actions (the hourly replan, the ETA feed) record `NULL` as the actor instead of a user.
+**One row = one place that holds and ships stock** (warehouse, store or 3PL node).
 
-### 4.2 `locations`
-Warehouses, stores and 3PL nodes.
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `code` | text, UNIQUE | Short code, e.g. `NJ-01`. Also the **last tie-breaker** when two locations are equally good (RULES §4.5) |
+| `name` | text | e.g. `Newark DC` |
+| `timezone` | text, NULL | e.g. `America/Chicago`. Decides what "today" means here and turns UTC times into local dates. Empty = `DEFAULT_TZ` (RULES §2, EC-A15/A16) |
+| `handling_days` | number ≥ 0 | Days to pick and pack. Added to every promise from here (RULES §2.5) |
+| `is_active` | true/false | The engine skips an inactive location, unless a line, order or customer explicitly prefers it (RULES §4.5) |
+| `version`, `created_at`, `updated_at` | | |
 
-| Column | Rule |
-|---|---|
-| `code` UNIQUE | Final location tie-breaker (RULES §4.5) |
-| `timezone` NULL | NULL means `DEFAULT_TZ`. Used for "today" and local dates (RULES §2, EC-A15/A16). |
-| `handling_days` ≥ 0 | Promise = availability date + handling days (RULES §2.5) |
-| `is_active` | Inactive locations are excluded from the allowed locations |
+#### 4.3 `customers`: optional customer records
 
-### 4.3 `customers`
-Optional customer records. They exist mainly to carry `preferred_location_id`, the lowest-precedence
-location preference (line > order > customer, RULES §4.5). Orders also store `customer_name` directly,
-so an order doesn't need a customer record.
+**One row = one customer.** They exist mainly to hold a **preferred location**. Orders store the
+customer's name themselves, so an order doesn't need a row here.
 
-### 4.4 `skus`
-Products, plus the **per-SKU engine lock**.
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `name` | text, UNIQUE | Customer name |
+| `preferred_location_id` | FK → locations, NULL | Where this customer's orders should ship from. The weakest preference: a line's preference beats the order's, which beats the customer's (RULES §4.5) |
+| `version`, `created_at`, `updated_at` | | |
 
-| Column | Rule |
-|---|---|
-| `lead_time_days` NULL | Gives an estimated promise for short qty. NULL means `UNPROMISABLE` (RULES §4.6). |
-| `plan_version` | Increases **only when a recompute changes something**. If two runs leave it the same, the engine is idempotent (EC-A11). |
-| row itself | `SELECT … FOR UPDATE` on this row makes recomputes for one SKU run one at a time (RULES §4.8, EC-A03). Multiple SKUs are locked in ascending `id` order (EC-A17). |
+#### 4.4 `skus`: products
 
-### 4.5 `inventory_balances`
-Current stock, one row per `(sku_id, location_id)` (composite primary key).
+**One row = one product.** The row is also the **lock** that makes plan recalculations for one
+product happen one at a time.
 
-| Column | Rule |
-|---|---|
-| `on_hand` | Physical units. `CHECK ≥ 0` (EC-P02). |
-| `hard_reserved` | Units released to shipments. `CHECK ≤ on_hand` blocks adjustments below released units at the database level (EC-P03). |
-| `free_on_hand` (virtual) | `on_hand − hard_reserved`: the on-hand supply bucket the engine uses (RULES §4.2) |
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `sku_code` | text, UNIQUE | e.g. `WID-100` |
+| `name` | text | e.g. `Standard Widget` |
+| `uom` | text, NULL | Unit of measure, e.g. `ea`. Display only; there is no unit conversion |
+| `lead_time_days` | number, NULL | How long the supplier takes. Used to **estimate** a date when no stock or inbound covers an order. Empty = the line is `UNPROMISABLE` (RULES §4.6) |
+| `is_active` | true/false | A label: inactive SKUs are hidden from the SKU list unless "Show inactive" is ticked. Open orders for it are still planned |
+| `plan_version` | number | Goes up **only when a recalculation actually changed something**. If a rerun leaves it unchanged, the engine wrote nothing (EC-A11) |
+| `planned_at` | UTC time, NULL | When the plan for this SKU last changed |
+| `version`, `created_at`, `updated_at` | | |
 
-This is a **cache of the ledger**: `on_hand` always equals the sum of ledger deltas for its key.
-A consistency test checks this. It is only ever changed in the same transaction as a ledger insert
-or a shipment change.
+**The lock:** before recalculating a SKU's plan, the app runs `SELECT … FROM skus WHERE id = ? FOR UPDATE`.
+A second request for the same SKU waits until the first commits (RULES §4.8, EC-A03). When several
+SKUs are involved, they are locked in ascending `id` order so two requests can't deadlock (EC-A17).
 
-### 4.6 `inventory_ledger`
-An append-only record of every change to `on_hand`: receipts, shipments and manual adjustments.
+---
 
-- **`UNIQUE (source_type, source_id)`** is the idempotency backstop. A receipt or shipment can
-  write a ledger row only once, even if two requests get past the application checks (EC-R01,
-  EC-R02, EC-O14).
-- Adjustments have `source_id = NULL`, which MySQL allows many times. They are deduplicated by
-  `Idempotency-Key` instead.
-- `ck_ledger_source_shape` requires a **reason** on every adjustment (RULES §6, EC-P01).
-- `on_hand_after` lets the timeline show a running balance without recalculating it.
+### Supply
 
-### 4.7 `receipts`
-Inbound supply (RULES §5).
+#### 4.5 `inventory_balances`: stock on the shelf right now
 
-| Column | Rule |
-|---|---|
-| `status` ENUM | `PLANNED / IN_TRANSIT / RECEIVED / CANCELED`. The app enforces the transition graph. |
-| `expected_arrival_time` | UTC. Converted to the local available date by the app. |
-| `original_expected_arrival` | Set once at creation. It is the baseline for "delayed" (RULES §5.3, EC-R10). |
-| `received_qty`, `received_at` | `ck_receipts_received_shape`: present **if and only if** status is `RECEIVED`, so a half-received row can't exist. `received_qty > 0` (EC-R07). |
-| `canceled_at` | Present if and only if status is `CANCELED` |
-| `source_updated_at` | Updates from external feeds with an older timestamp are ignored (EC-R16) |
-| `version` | Stale edits get 409 (EC-R15) |
+**One row = how many units of one SKU are at one location.** The key is the pair
+`(sku_id, location_id)`, so there is exactly one row per product per warehouse.
 
-Indexes: `(sku_id, status, expected_arrival_time)` is the engine's open-receipt query, and
-`(status, expected_arrival_time)` is the overdue scan.
+| Column | Type | Meaning |
+|---|---|---|
+| `sku_id` | PK part, FK → skus | |
+| `location_id` | PK part, FK → locations | |
+| `on_hand` | number, **≥ 0** | Units physically there (EC-P02) |
+| `hard_reserved` | number, **≤ on_hand** | Units already released to a shipment and waiting for the truck. The engine never gives these to another order (EC-P03) |
+| `free_on_hand` | generated | `on_hand − hard_reserved`: what the engine can allocate |
+| `version`, `updated_at` | | |
 
-### 4.8 `receipt_history`
-One row for every create, edit, expedite, status change and external update. It drives the
-"R-104 slipped Oct 12 → Oct 17" timeline events and is the evidence behind `INBOUND_DELAYED`.
-`ck_rcpthist_expedite_reason` requires a reason on expedites (RULES §8.1).
+`on_hand` is a running total of the ledger (next table). A consistency test checks that it always
+equals the sum of the ledger rows.
 
-### 4.9 `orders`
-Order headers (RULES §7).
+#### 4.6 `inventory_ledger`: every change to stock, forever
 
-| Column | Rule |
-|---|---|
-| `order_number` UNIQUE | EC-O01 |
-| `priority` ENUM(`LOW`,`MED`,`HIGH`) | Rank key #1. MySQL sorts ENUMs by declaration index, so `ORDER BY priority DESC` puts HIGH first. |
-| `confirmed_at` | Rank key #2. Set once at confirm. A CHECK requires it in `CONFIRMED`/`FULFILLING`. |
-| `closed_at` | Present if and only if `SHIPPED`/`CANCELED` (CHECK) |
-| `preferred_location_id` | Order-level preference |
-| `promised_date`, `risk_score`, `open_exception_count` | **Denormalized** by each recompute so the orders list can sort and filter by earliest promise or highest risk without joins (assignment §7). They are always derivable, never the source of truth. |
+**One row = one change to `on_hand`**: a receipt arriving, a shipment leaving, or a manual adjustment.
+Rows are only ever added, never edited or deleted.
 
-Indexes support search and filters: `customer_name`, `(status, priority, confirmed_at)`, `promised_date`,
-`risk_score`, `requested_ship_date`, `created_at`.
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `sku_id`, `location_id` | FK | Which stock changed |
+| `delta` | number | The change: `+120` received, `−5` cycle count |
+| `on_hand_after` | number | Stock right after this change, for the running balance on the timeline |
+| `source_type` | ENUM(`RECEIPT`, `SHIPMENT`, `ADJUSTMENT`) | What caused it |
+| `source_id` | number, NULL | The receipt or shipment id. Empty for adjustments |
+| `reason` | text, NULL | **Required for adjustments** (`ck_ledger_source_shape`, RULES §6, EC-P01) |
+| `actor_id` | FK → users, NULL | Who did it |
+| `request_id` | text, NULL | Groups everything one API call did |
+| `created_at` | UTC time | |
 
-### 4.10 `order_lines`
-The busiest table. It holds demand, fulfillment counters, engine output and overrides.
+**Why receiving twice can't double the stock:** `UNIQUE (source_type, source_id)` means one receipt
+or one shipment can write only **one** ledger row. Even if two requests get past the app's checks at
+the same moment, the database rejects the second (EC-R01, EC-R02, EC-O14).
 
-**Demand and fulfillment**
+#### 4.7 `receipts`: deliveries we're expecting
 
-| Column | Rule |
-|---|---|
-| `qty > 0` | EC-O07 |
-| `released_qty`, `shipped_qty`, `canceled_qty` | CHECK that their sum ≤ `qty`, so over-release or over-ship is impossible (EC-O06, EC-O15) |
-| `open_qty` (stored, generated) | `qty − released − shipped − canceled`. This is the demand the engine allocates (RULES §1). Indexed with `sku_id` for the engine snapshot. |
-| `preferred_location_id` | Line-level preference, the highest precedence. Set by "reassign" (RULES §8.2). |
+**One row = one inbound delivery** of one SKU to one location (a purchase order or transfer).
 
-**Engine output** (overwritten only by recompute)
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `receipt_number` | text, UNIQUE | e.g. `PO-SNS-3001` |
+| `sku_id`, `location_id` | FK | What is coming and where. Can't be changed later: cancel and create a new receipt instead |
+| `quantity` | number > 0 | Units expected |
+| `status` | ENUM(`PLANNED`, `IN_TRANSIT`, `RECEIVED`, `CANCELED`) | Only `PLANNED` and `IN_TRANSIT` count as future supply (RULES §5) |
+| `expected_arrival_time` | UTC time | When it should arrive now. The app turns it into a local date |
+| `original_expected_arrival` | UTC time | The first arrival time, **never changed**. Arriving later than this = "delayed" (RULES §5.3, EC-R10) |
+| `received_qty` | number > 0, NULL | Units actually received. May differ from `quantity` (EC-R06, EC-R07) |
+| `received_at` | UTC time, NULL | When it was received |
+| `canceled_at` | UTC time, NULL | When it was canceled |
+| `cancel_reason` | text, NULL | Why |
+| `source_updated_at` | UTC time, NULL | Time stamp of the last vendor ETA update. An older update arriving late is ignored (EC-R16) |
+| `version` | | A stale edit gets 409 (EC-R15) |
+| `created_by` | FK → users, NULL | |
+| `created_at`, `updated_at` | | |
 
-| Column | Rule |
-|---|---|
-| `planned_location_id` | The one location serving the line (RULES §4.5) |
-| `allocated_qty`, `pegged_qty`, `short_qty` | RULES §3 split |
-| `backordered_qty` (generated) | `pegged + short` |
-| `promised_date`, `promise_basis`, `promise_reason` | RULES §4.6 |
-| `plan_version` | The SKU plan version that last changed this line |
+The database checks that `received_qty`/`received_at` are filled **only** when the status is
+`RECEIVED` (`ck_receipts_received_shape`), and `canceled_at` only when it is `CANCELED`
+(`ck_receipts_canceled_shape`), so a half-received or half-canceled row can't exist.
 
-**Override**: `override_date`, `override_reason`, `override_by`, `override_at`. A CHECK requires a
-reason whenever there's a date. `effective_promised_date` (generated) = `COALESCE(override, computed)`,
-and is used by `LATE_VS_REQUESTED` and sorting (RULES §8.3, EC-P06).
+#### 4.8 `receipt_history`: every change to a receipt
 
-**Soft delete**: `deleted_at` + `active_sku_id` (generated, NULL once deleted) + `UNIQUE (order_id,
-active_sku_id)`. This gives one active line per SKU per order (EC-O10). A deleted line keeps its
-history, and the SKU can be added back.
+**One row = one thing that happened to a receipt**: created, edited, expedited, status changed or
+updated by the vendor feed. Only ever added to. It powers timeline entries like "PO-SNS-3001 slipped
+Dec 13 → Dec 20".
 
-The invariant `allocated + pegged + short = open_qty` is **not** a CHECK. A quantity edit and the
-recompute that follows it happen in separate statements within one transaction, so a per-statement
-CHECK would fail in between. Engine unit tests enforce it instead.
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `receipt_id` | FK → receipts | Which receipt |
+| `change_type` | ENUM(`CREATED`, `EDITED`, `EXPEDITED`, `STATUS_CHANGED`, `EXTERNAL_UPDATE`) | What kind of change |
+| `old_expected_arrival`, `new_expected_arrival` | UTC time, NULL | Arrival before and after |
+| `old_quantity`, `new_quantity` | number, NULL | Quantity before and after |
+| `old_status`, `new_status` | receipt status, NULL | Status before and after |
+| `reason` | text, NULL | **Required for expedites** (`ck_rcpthist_expedite_reason`, RULES §8.1) |
+| `actor_id` | FK → users, NULL | Who; empty for the vendor feed |
+| `source_updated_at` | UTC time, NULL | The vendor's time stamp, for feed updates |
+| `created_at` | UTC time | |
 
-### 4.11 `shipments`
-Releases and split shipments (RULES §7.2, §8.4). One row = one quantity released from one line at
-one location.
+---
 
-- `RELEASED` rows add up to `inventory_balances.hard_reserved` for their SKU and location. A
-  consistency test checks this.
-- `ship` moves the row to `SHIPPED` and writes a ledger row keyed by `shipment.id`, so shipping twice
-  is a no-op (EC-O14).
-- Canceling an order cancels its `RELEASED` shipments and lowers `hard_reserved` (EC-O12).
-- CHECKs tie `shipped_at` and `canceled_at` to the status.
+### Demand
 
-### 4.12 `allocations`
-**Pegs: the engine's materialized output** (RULES §4.5, §4.8). Each row says that line L is covered
-by `qty` units from source S at location X, available on date D.
+#### 4.9 `orders`: customer orders (the header)
 
-| Column | Rule |
-|---|---|
-| `source_type` + `receipt_id` | `ON_HAND` has no receipt. `RECEIPT` must have one (`ck_alloc_source_shape`). |
-| `source_key` (generated) | `IFNULL(receipt_id, 0)`, so `UNIQUE (order_line_id, source_key)` works. A line has at most one on-hand peg and one peg per receipt, so a rerun can't create duplicates. |
-| `available_date` | Local date. With `ix_alloc_sku_loc_date` it is the basis for time-phased ATP (RULES §4.7) and the SKU timeline. |
-| `plan_version` | Which recompute wrote this peg |
+**One row = one customer order.** The products and quantities are in `order_lines`.
 
-**Reproducible derivation strategy:** the rows can be rebuilt at any time from `inventory_balances`,
-`receipts`, `order_lines` and `orders`. The engine diffs against the current rows and writes only
-the differences (RULES §4.8, EC-A11, EC-A12). `ix_alloc_receipt` answers "which lines depend on
-R-104?" for delays and cancels (EC-R09, EC-R14).
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `order_number` | text, UNIQUE | e.g. `SO-1013`. A duplicate gets 409 (EC-O01) |
+| `customer_id` | FK → customers, NULL | Optional link to a customer record |
+| `customer_name` | text | Always filled, so an order works without a customer record |
+| `priority` | ENUM(`LOW`, `MED`, `HIGH`), default `MED` | **First** rule for who gets scarce stock (RULES §4.3) |
+| `status` | ENUM(`DRAFT`, `CONFIRMED`, `FULFILLING`, `SHIPPED`, `CANCELED`) | Where the order is in its life (RULES §7) |
+| `requested_ship_date` | date, NULL | When the customer wants it. Empty = never "late" (EC-A13) |
+| `preferred_location_id` | FK → locations, NULL | Order-level preference (beats the customer's, loses to a line's) |
+| `confirmed_at` | UTC time, NULL | Set once when confirmed. **Second** rule for who gets stock: earlier confirmed goes first. Required while `CONFIRMED`/`FULFILLING` |
+| `closed_at` | UTC time, NULL | Set when the order becomes `SHIPPED` or `CANCELED` (and only then) |
+| `cancel_reason` | text, NULL | Why it was canceled |
+| `promised_date` | date, NULL | The **latest** promise of its lines: the order is complete when everything has shipped |
+| `risk_score` | number | Urgency for "sort by risk": worst exception severity × 10 + priority weight + days late (RULES §9) |
+| `open_exception_count` | number | How many unresolved exceptions it has |
+| `version` | | Order **and** line edits both check this one |
+| `created_by` | FK → users, NULL | |
+| `created_at`, `updated_at` | | |
 
-### 4.13 `exceptions`
-The exceptions queue (RULES §9). Derived by recompute, with a lifecycle of its own.
+`promised_date`, `risk_score` and `open_exception_count` are **copies** kept up to date by every plan
+recalculation, so the orders list can sort and filter without joining other tables. They are never
+the source of truth.
 
-| Column | Rule |
-|---|---|
-| `type`, `severity` | The 9 exception types and severities 1–5 |
-| `status` | `OPEN → ACKNOWLEDGED → RESOLVED` |
-| `receipt_id` | The receipt this exception depends on, for the "relies on a delayed or canceled receipt" filter |
-| `details` JSON | Old and new promise, days late, alternative locations (EC-A07) |
-| `resolved_by`, `resolution` | `SYSTEM`/`USER`. `CONDITION_CLEARED`, `ORDER_CLOSED`, `LINE_CLOSED`, `SUPERSEDED` or `MANUAL`. |
-| **`open_key`** (generated) + UNIQUE | `"line_id:type"` while unresolved, NULL once resolved. The database allows only **one unresolved row per line and type** (EC-X03), and keeps any number of resolved rows as history (EC-X02). A new `PROMISE_SLIPPED` first resolves the old one as `SUPERSEDED` (EC-X04). |
+#### 4.10 `order_lines`: one product on an order
 
-### 4.14 `audit_log`
-An append-only log of every user action, state transition, planner action, engine plan change and
-AI apply.
+**One row = one product and quantity on an order.** This is the busiest table: it holds what the
+customer asked for, what has happened so far, and the engine's plan.
 
-- **No foreign keys**, on purpose. Audit rows must outlive deleted drafts and must never block a
-  delete.
-- `before_json` / `after_json` record the full change. `reason` holds the planner's reason.
-- `request_id` groups everything one API call did. For example, a receipt delay writes the receipt
-  edit, N plan changes and M exceptions, all with the same `request_id`.
-- `ai_interaction_id` links an applied AI proposal to the actions it caused (RULES §11).
-- Indexes support the order timeline (`order_id`), the SKU timeline (`sku_id, location_id`) and the
-  entity history.
+**What was ordered**
 
-### 4.15 `idempotency_keys`
-Deduplicates POST requests (RULES §10, EC-R18).
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `order_id` | FK → orders | Which order |
+| `line_no` | number | 1, 2, 3… within the order. **Fourth** ranking rule |
+| `sku_id` | FK → skus | Which product |
+| `qty` | number > 0 | Units ordered (EC-O07) |
+| `preferred_location_id` | FK → locations, NULL | The strongest location preference. Set by **Reassign location** (RULES §8.2) |
 
-- The primary key is `(user_id, idem_key)`.
-- Flow: claim the key as `IN_PROGRESS` in a short transaction of its own, then do the work, then
-  store `response_status` and `response_body` as `COMPLETED`.
-- A duplicate request while the first is in progress gets **409**. A duplicate after completion with
-  the same `request_hash` gets the **stored response replayed**. A different body gets **422**.
-- `expires_at` (24 h) plus its index allow a periodic purge.
+**What has happened**
 
-### 4.16 `ai_interactions`
-The full trail for every AI call (RULES §11).
+| Column | Type | Meaning |
+|---|---|---|
+| `released_qty` | number | Released to a shipment, waiting for the truck |
+| `shipped_qty` | number | Already shipped |
+| `canceled_qty` | number | Canceled |
+| `open_qty` | generated | `qty − released − shipped − canceled`: the units still to plan. **The only demand the engine works on** |
 
-| Column | Rule |
-|---|---|
-| `input_text`, `context_json`, `prompt_text`, `prompt_version`, `model` | Exactly what was sent, so any output can be explained or reproduced |
-| `response_text`, `proposal_json` | Raw model output and the validated, structured proposal. Malformed output is stored as `FAILED` with `error_message` (EC-AI04). |
-| `entity_versions` | Version of every entity the proposal touches. A mismatch on apply gives `409 proposal_stale` (EC-AI01). |
-| `status` | `GENERATED → APPLIED / REJECTED`, or `FAILED`. Apply runs `UPDATE … WHERE status = 'GENERATED'`, so applying twice is a no-op (EC-AI05). A CHECK requires `decided_by`/`decided_at` once the user has decided. |
-| `apply_result` | What the action endpoints returned |
-| tokens, latency | Cost and performance reporting |
+The database checks `released + shipped + canceled ≤ qty`, so nobody can release or ship more than
+was ordered (EC-O06, EC-O15).
+
+**The engine's plan** (written only by a plan recalculation)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `planned_location_id` | FK → locations, NULL | The one warehouse that will ship this line (RULES §4.5) |
+| `allocated_qty` | number | Covered by stock **on the shelf**: can ship now |
+| `pegged_qty` | number | Covered by an **inbound receipt** |
+| `short_qty` | number | Covered by **nothing** within the planning horizon |
+| `backordered_qty` | generated | `pegged + short`: not shippable today |
+| `promised_date` | date, NULL | The date the engine calculated. Empty when it can't promise |
+| `promise_basis` | ENUM(`ON_HAND`, `INBOUND`, `ESTIMATED_LEAD_TIME`, `UNPROMISABLE`), NULL | Where the date came from (RULES §4.6) |
+| `promise_reason` | text, NULL | The sentence shown by **Why?**, e.g. "Waiting for inbound R-104 (IN_TRANSIT) arriving 2026-12-14 at NJ-01" |
+| `plan_version` | number, NULL | The SKU `plan_version` that last changed this line |
+| `planned_at` | UTC time, NULL | When that happened |
+
+For every open line, `allocated + pegged + short = open_qty`. This is checked by the engine's tests,
+not the database, because a quantity edit and the recalculation after it run as separate statements.
+
+**Planner override** (RULES §8.3)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `override_date` | date, NULL | A date the planner chose by hand |
+| `override_reason` | text, NULL | **Required** whenever there is an override date |
+| `override_by` | FK → users, NULL | Who set it |
+| `override_at` | UTC time, NULL | When |
+| `effective_promised_date` | generated | The override if there is one, otherwise the engine's date. Used for "late" checks and sorting (EC-P06) |
+
+**Deleting and bookkeeping**
+
+| Column | Type | Meaning |
+|---|---|---|
+| `deleted_at` | UTC time, NULL | Set when a line on a confirmed order is deleted. The row stays, with its history |
+| `active_sku_id` | generated | `sku_id` while the line is active, empty once deleted |
+| `version` | | |
+| `created_at`, `updated_at` | | |
+
+`UNIQUE (order_id, active_sku_id)` allows **one active line per product per order** (EC-O10), but a
+deleted line doesn't count, so the product can be added again.
+
+#### 4.11 `shipments`: units released and shipped
+
+**One row = one quantity released from one line at one location.** Splitting a shipment (ship part
+now, the rest later) creates more than one row for the same line (RULES §7.2, §8.4).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | Also the `source_id` of its ledger row, so shipping twice is a no-op (EC-O14) |
+| `order_id`, `order_line_id` | FK | Which order and line |
+| `sku_id`, `location_id` | FK | What leaves and from where |
+| `qty` | number > 0 | Units |
+| `status` | ENUM(`RELEASED`, `SHIPPED`, `CANCELED`) | Released = reserved, waiting for the truck |
+| `released_at` | UTC time | When it was released |
+| `shipped_at` | UTC time, NULL | Filled only when `SHIPPED` |
+| `canceled_at` | UTC time, NULL | Filled only when `CANCELED`, e.g. the order was canceled (EC-O12) |
+| `reason` | text, NULL | e.g. "customer wants partial now" |
+| `version`, `created_by`, `created_at`, `updated_at` | | |
+
+All `RELEASED` rows for a SKU and location add up to that balance's `hard_reserved`. A consistency
+test checks this.
+
+---
+
+### Plan
+
+#### 4.12 `allocations`: which supply covers which line (pegs)
+
+**One row = "line L gets `qty` units from source S at location X, available on date D".** This is
+the engine's output, written down (RULES §4.5, §4.8). A line covered by shelf stock and two receipts
+has three rows.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `order_line_id`, `order_id` | FK | Which line (and its order, for quick lookups) |
+| `sku_id`, `location_id` | FK | Which product, at which warehouse |
+| `source_type` | ENUM(`ON_HAND`, `RECEIPT`) | From the shelf, or from an inbound receipt |
+| `receipt_id` | FK → receipts, NULL | Required when `RECEIPT`, empty when `ON_HAND` (`ck_alloc_source_shape`) |
+| `source_key` | generated | `receipt_id`, or `0` for shelf stock |
+| `qty` | number > 0 | Units covered |
+| `available_date` | date | When those units are available at the location. Used for ATP over time (RULES §4.7) |
+| `plan_version` | number | Which recalculation wrote it |
+| `created_at`, `updated_at` | | |
+
+`UNIQUE (order_line_id, source_key)` means a line has at most **one** shelf row and **one** row per
+receipt, so rerunning the engine can't create duplicates (EC-A11).
+
+**Reproducible:** these rows can be rebuilt at any time from `inventory_balances`, `receipts`,
+`orders` and `order_lines`. The engine compares its new plan with these rows and writes only the
+differences (EC-A12). An index on `receipt_id` answers "which lines depend on PO-SNS-3001?" when a
+receipt is delayed or canceled (EC-R09, EC-R14).
+
+---
+
+### Control
+
+#### 4.13 `exceptions`: problems that need a planner
+
+**One row = one problem on one order line**, e.g. "late versus requested date". The engine creates
+and clears them on every recalculation (RULES §9).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `order_id`, `order_line_id`, `sku_id` | FK | Where the problem is |
+| `type` | ENUM of 9 types | `UNPROMISABLE`, `INBOUND_CANCELED`, `HIGH_PRI_NOT_ON_HAND`, `LATE_VS_REQUESTED`, `INBOUND_DELAYED`, `RECEIPT_OVERDUE`, `PROMISE_SLIPPED`, `BACKORDERED`, `OVERRIDE_UNSUPPORTED` |
+| `severity` | 1–5 | How serious. 5 = cannot promise or inbound canceled |
+| `status` | ENUM(`OPEN`, `ACKNOWLEDGED`, `RESOLVED`) | `OPEN → ACKNOWLEDGED → RESOLVED` |
+| `receipt_id` | FK → receipts, NULL | The receipt the problem depends on, for the "waiting on a delayed or canceled receipt" filter |
+| `details` | JSON, NULL | Extra facts: old and new promise, days late, other locations that have stock (EC-A07) |
+| `first_detected_at` | UTC time | When the problem appeared |
+| `last_evaluated_at` | UTC time | When the engine last confirmed it still holds |
+| `acknowledged_by`, `acknowledged_at`, `ack_note` | NULL | Who acknowledged it, when, and their note ("chasing carrier") |
+| `resolved_at` | UTC time, NULL | When it ended. Filled together with `resolution` exactly when `RESOLVED` (`ck_exc_resolved_shape`) |
+| `resolved_by` | ENUM(`SYSTEM`, `USER`), NULL | Cleared by itself, or closed by a planner |
+| `resolution` | ENUM, NULL | Why it ended: `CONDITION_CLEARED`, `ORDER_CLOSED`, `LINE_CLOSED`, `SUPERSEDED` (a newer slip replaced it) or `MANUAL` |
+| `open_key` | generated, UNIQUE | `"line_id:type"` while not resolved, empty once resolved |
+
+**One open problem per line and type:** because `open_key` is unique while a row is unresolved, the
+database allows only one unresolved `BACKORDERED` per line (EC-X03). Resolved rows have an empty
+`open_key`, so any number of them stay as history, and if the problem comes back a **new** row is
+created (EC-X02).
+
+#### 4.14 `audit_log`: who did what, and when
+
+**One row = one thing that happened**: a user action, a status change, a planner action, an engine
+plan change, an exception change or an applied AI proposal. Rows are only ever added.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `occurred_at` | UTC time | When |
+| `actor_type` | ENUM(`USER`, `SYSTEM`) | A person, or the system by itself |
+| `actor_id` | number, NULL | The user, when `USER` |
+| `action` | text | e.g. `ORDER_CONFIRMED`, `RECEIPT_EXPEDITED`, `PLAN_CHANGED`, `EXCEPTION_OPENED` |
+| `entity_type`, `entity_id` | text, number | The thing that changed, e.g. `receipt` 7 |
+| `order_id`, `sku_id`, `location_id` | number, NULL | Extra links so the order page and SKU timeline can find the row quickly |
+| `reason` | text, NULL | The planner's reason |
+| `before_json`, `after_json` | JSON, NULL | The record before and after the change |
+| `request_id` | text, NULL | Groups everything one API call did. A receipt delay writes the receipt edit, the plan changes and the new exceptions with the same `request_id` |
+| `ai_interaction_id` | number, NULL | Set when the action came from an applied AI proposal (RULES §11) |
+
+There are **no foreign keys on purpose**: audit rows must outlive anything they mention (for example a
+deleted draft order) and must never stop a delete.
+
+#### 4.15 `idempotency_keys`: stop a retried request from running twice
+
+**One row = one request the server has seen**, identified by the `Idempotency-Key` header the
+client sends. If the same request arrives again (a double click, a network retry), the server
+replays the stored answer instead of creating a second order or receipt (RULES §10, EC-R18).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `user_id` | PK part, FK → users | Whose request |
+| `idem_key` | PK part, text | The key the client sent |
+| `method`, `path` | text | e.g. `POST` `/api/v1/orders` |
+| `request_hash` | text | SHA-256 of the request body. The same key with a **different** body gets `422 idempotency_key_reused` |
+| `state` | ENUM(`IN_PROGRESS`, `COMPLETED`) | A duplicate while the first is still running gets `409 idempotency_in_progress` |
+| `response_status`, `response_body` | number, JSON, NULL | The stored answer that gets replayed |
+| `created_at` | UTC time | |
+| `expires_at` | UTC time | 24 hours later; old keys can be purged |
+
+#### 4.16 `ai_interactions`: every AI call
+
+**One row = one call to the AI model**, with everything needed to explain or reproduce it, plus what
+the user decided (RULES §11).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | PK | |
+| `feature` | ENUM(`NOTE_TO_ACTIONS`, `EXCEPTION_SUMMARY`, `CUSTOMER_MESSAGE`, `SHORTAGE_INSIGHTS`) | Which AI feature. The last two are reserved for features not built yet |
+| `user_id` | FK → users | Who asked |
+| `order_id` | FK → orders, NULL | The order, for exception summaries |
+| `input_text` | text, NULL | The planner's note, as typed |
+| `context_json` | JSON, NULL | The facts from the database that were sent to the model |
+| `prompt_version` | text | e.g. `note-v1`, so a change to a prompt is traceable |
+| `model` | text | Which model answered |
+| `prompt_text` | text | The exact prompt sent |
+| `response_text` | text, NULL | The model's raw answer |
+| `proposal_json` | JSON, NULL | The checked, structured proposal shown to the user |
+| `entity_versions` | JSON, NULL | The `version` of every receipt and order the proposal touches. If any changed before apply: `409 proposal_stale` (EC-AI01) |
+| `status` | ENUM(`GENERATED`, `FAILED`, `REJECTED`, `APPLIED`) | `FAILED` = unusable answer, saved with the error (EC-AI04) |
+| `error_message` | text, NULL | What went wrong |
+| `input_tokens`, `output_tokens`, `latency_ms` | number, NULL | Cost and speed |
+| `decided_by`, `decided_at` | NULL | Who applied or rejected it, and when. **Required** once it is `APPLIED` or `REJECTED` |
+| `apply_result` | JSON, NULL | What applying it did. Applying again returns this instead of running twice (EC-AI05) |
+| `created_at`, `updated_at` | | |
 
 ---
 
