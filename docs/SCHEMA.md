@@ -84,10 +84,34 @@ alembic upgrade head --sql      # print the DDL without a database
 
 ## 4. Tables
 
+The tables below list the columns that carry a rule. Every column, with its type, is in
+[schema.sql](schema.sql). Most tables also have an `id` primary key plus `created_at` and `updated_at`
+(UTC). The exceptions:
+
+| Table | Key | Timestamps |
+|---|---|---|
+| `inventory_balances` | `(sku_id, location_id)` | `updated_at` only |
+| `idempotency_keys` | `(user_id, idem_key)` | `created_at`, `expires_at` |
+| `inventory_ledger`, `receipt_history` | `id` | `created_at` only (append-only) |
+| `audit_log` | `id` | `occurred_at` only (append-only) |
+| `exceptions` | `id` | `first_detected_at`, `last_evaluated_at`, `acknowledged_at`, `resolved_at` |
+
 ### 4.1 `users`
-The stub auth table. A bearer token is hashed with sha256 and looked up in `api_token_hash`.
-The table exists so that every audit row, ledger row, override and AI decision records **who** did it.
-Supports RULES §10 (actor).
+The stub auth table. The table exists so that every audit row, ledger row, override and AI decision
+records **who** did it. Supports RULES §10 (actor).
+
+| Column | Rule |
+|---|---|
+| `id` | Referenced as `actor_id`, `created_by`, `override_by`, `acknowledged_by`, `decided_by` and more |
+| `username` UNIQUE | Login name, e.g. `planner` |
+| `display_name` | Name shown in the UI and audit log |
+| `role` ENUM(`PLANNER`,`SUPPORT`,`ADMIN`) | Stored, not enforced yet (stub auth) |
+| `api_token_hash` UNIQUE | sha256 of the bearer token. A request's token is hashed and looked up here; the token itself is never stored. |
+| `is_active` | `false` blocks sign-in (401) without deleting the user, so their history stays linked |
+| `created_at`, `updated_at` | UTC |
+
+There is no `version` column: the app has no screen that edits users.
+System actions (the hourly replan, the ETA feed) record `NULL` as the actor instead of a user.
 
 ### 4.2 `locations`
 Warehouses, stores and 3PL nodes.
