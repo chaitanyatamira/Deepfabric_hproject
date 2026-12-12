@@ -50,36 +50,40 @@ TABLES = [
 
 LOCATIONS = [
     # code, name, timezone, handling_days, active
-    ("NJ-01", "Newark DC", "America/New_York", 0, True),
-    ("TX-01", "Dallas DC", "America/Chicago", 1, True),
-    ("CA-01", "Ontario CA DC", "America/Los_Angeles", 0, True),
-    ("OH-01", "Columbus overflow (closed)", "America/New_York", 0, False),
+    # An automotive spare-parts distributor in India. All sites share IST, so the multi-timezone rules are
+    # covered by the engine and integration tests rather than by this data.
+    ("MH-01", "Pune DC (Chakan)", "Asia/Kolkata", 0, True),
+    ("TN-01", "Chennai DC (Sriperumbudur)", "Asia/Kolkata", 1, True),
+    ("DL-01", "Delhi NCR DC (Manesar)", "Asia/Kolkata", 0, True),
+    ("WB-01", "Kolkata overflow (closed)", "Asia/Kolkata", 0, False),
 ]
+
+MAIN_SITE = "MH-01"  # its local date is the business "today" for requested and override dates
 
 SKUS = [
     # code, name, uom, lead_time_days
-    ("WID-100", "Standard Widget", "ea", 7),
-    ("GAD-200", "Gadget Pro", "ea", 28),
-    ("SNS-300", "Sensor Kit", "kit", None),
-    ("CBL-400", "Cable Assembly 2m", "ea", None),
-    ("MTR-500", "Servo Motor Unit", "ea", 21),
-    ("VLV-600", "Ball Valve 1in (supplier exited)", "ea", None),
-    ("PMP-700", "Pump Housing", "ea", 30),
-    ("BRK-800", "Mounting Bracket", "ea", None),
-    ("FLT-900", "Filter Cartridge", "ea", None),
-    ("GSK-010", "Legacy Gasket (discontinued)", "ea", None),
+    ("BRK-100", "Brake pad set, front", "set", 7),
+    ("ALT-200", "Alternator 90A", "ea", 28),
+    ("O2S-300", "Oxygen sensor kit", "kit", None),
+    ("WHN-400", "Engine wiring harness", "ea", None),
+    ("ECU-500", "Engine control unit (imported)", "ea", 21),
+    ("TCV-600", "Turbocharger (supplier exited)", "ea", None),
+    ("WPM-700", "Water pump assembly", "ea", 30),
+    ("SHK-800", "Shock absorber, rear", "ea", None),
+    ("OFL-900", "Oil filter", "ea", None),
+    ("GSK-010", "Cylinder head gasket, old model (discontinued)", "ea", None),
 ]
 
 CUSTOMERS = [
     # name, preferred location code
-    ("Northwind Supply", "NJ-01"),
-    ("Bluefin Marine", None),
-    ("Summit Hardware", "TX-01"),
-    ("Cedar & Pine Builders", None),
-    ("Harbor Medical Systems", "NJ-01"),
-    ("Atlas Robotics", "CA-01"),
-    ("Keystone Facilities", None),
-    ("Lakeside Labs", None),
+    ("Sai Motors Pune", "MH-01"),
+    ("Coastal Auto Care", None),
+    ("Shree Ganesh Auto Parts", "TN-01"),
+    ("Highway Fleet Services", None),
+    ("Metro Ambulance Fleet", "MH-01"),
+    ("Capital Motors Gurugram", "DL-01"),
+    ("Deccan Transport Co.", None),
+    ("Lakshmi Auto Garage", None),
 ]
 
 
@@ -110,7 +114,11 @@ class Story:
         return run_in_transaction(self.factory, lambda s: work(s, ctx))
 
     def today(self, offset: int = 0) -> date:
-        return (self.t0 + timedelta(days=offset)).date()
+        """The business date at the main site (local, not UTC), `offset` days from today. Requested and override
+        dates are compared with local promise dates, so using the UTC date would shift them by a day whenever
+        UTC and the site's timezone are on different calendar days (e.g. evenings UTC for IST)."""
+        tz = self.loc_tz.get(MAIN_SITE, UTC)
+        return self.t0.astimezone(tz).date() + timedelta(days=offset)
 
     def arrival(self, loc_code: str, day: int, hour: int = 10) -> datetime:
         """A UTC instant at `hour` local time at the location, `day` days from today."""
@@ -208,119 +216,119 @@ def build(st: Story) -> None:
     st.run(-10, masters)
 
     opening = [
-        ("WID-100", "NJ-01", 400), ("WID-100", "TX-01", 300), ("WID-100", "CA-01", 150),
-        ("GAD-200", "NJ-01", 40),
-        ("CBL-400", "NJ-01", 20),
-        ("BRK-800", "TX-01", 200),
-        ("FLT-900", "NJ-01", 10),
-        ("SNS-300", "TX-01", 5),
-        ("GSK-010", "OH-01", 25),
+        ("BRK-100", "MH-01", 400), ("BRK-100", "TN-01", 300), ("BRK-100", "DL-01", 150),
+        ("ALT-200", "MH-01", 40),
+        ("WHN-400", "MH-01", 20),
+        ("SHK-800", "TN-01", 200),
+        ("OFL-900", "MH-01", 10),
+        ("O2S-300", "TN-01", 5),
+        ("GSK-010", "WB-01", 25),
     ]
     for sku, loc, qty in opening:
         stock(st, -10, sku, loc, qty, "Opening balance from WMS cutover")
 
     # Receipts on the books at the start. Arrivals are days from TODAY.
-    receipt(st, -10, "PO-WID-1001", "WID-100", "NJ-01", 200, -6, in_transit=True)  # received on D-6
-    receipt(st, -10, "PO-WID-1003", "WID-100", "CA-01", 100, -5, in_transit=True)  # received short on D-5
-    receipt(st, -10, "PO-WID-1002", "WID-100", "TX-01", 300, 15)
-    receipt(st, -10, "PO-GAD-2001", "GAD-200", "NJ-01", 100, 5, in_transit=True)
-    receipt(st, -10, "PO-GAD-2002", "GAD-200", "NJ-01", 60, 12)
-    receipt(st, -10, "PO-SNS-3001", "SNS-300", "NJ-01", 80, 2, in_transit=True)  # supplier delays it on D-3
-    receipt(st, -10, "PO-CBL-4001", "CBL-400", "NJ-01", 100, -2, in_transit=True)  # never arrives: overdue
-    receipt(st, -10, "PO-PMP-7001", "PMP-700", "TX-01", 50, 4)  # canceled on D-2
-    receipt(st, -10, "PO-PMP-7002", "PMP-700", "TX-01", 40, 20)
-    receipt(st, -10, "PO-BRK-8001", "BRK-800", "NJ-01", 50, 10)
-    receipt(st, -10, "PO-FLT-9001", "FLT-900", "NJ-01", 100, 8)
-    receipt(st, -10, "PO-GSK-0101", "GSK-010", "NJ-01", 30, 25)  # becomes stranded when the SKU is discontinued
+    receipt(st, -10, "PO-BRK-1001", "BRK-100", "MH-01", 200, -6, in_transit=True)  # received on D-6
+    receipt(st, -10, "PO-BRK-1003", "BRK-100", "DL-01", 100, -5, in_transit=True)  # received short on D-5
+    receipt(st, -10, "PO-BRK-1002", "BRK-100", "TN-01", 300, 15)
+    receipt(st, -10, "PO-ALT-2001", "ALT-200", "MH-01", 100, 5, in_transit=True)
+    receipt(st, -10, "PO-ALT-2002", "ALT-200", "MH-01", 60, 12)
+    receipt(st, -10, "PO-O2S-3001", "O2S-300", "MH-01", 80, 2, in_transit=True)  # supplier delays it on D-3
+    receipt(st, -10, "PO-WHN-4001", "WHN-400", "MH-01", 100, -2, in_transit=True)  # never arrives: overdue
+    receipt(st, -10, "PO-WPM-7001", "WPM-700", "TN-01", 50, 4)  # canceled on D-2
+    receipt(st, -10, "PO-WPM-7002", "WPM-700", "TN-01", 40, 20)
+    receipt(st, -10, "PO-SHK-8001", "SHK-800", "MH-01", 50, 10)
+    receipt(st, -10, "PO-OFL-9001", "OFL-900", "MH-01", 100, 8)
+    receipt(st, -10, "PO-GSK-0101", "GSK-010", "MH-01", 30, 25)  # becomes stranded when the SKU is discontinued
 
     # The overflow site closes: its stock stays visible but no new allocation goes there.
     def close_oh(s: Session, ctx: RequestContext) -> None:
-        catalog.update_location(s, ctx, st.loc["OH-01"], expected_version=1, is_active=False)
+        catalog.update_location(s, ctx, st.loc["WB-01"], expected_version=1, is_active=False)
     st.run(-10, close_oh)
 
     # ---------------------------------------------------------------- D-9..D-7: the first wave of orders
     # S1 Happy path: fully on hand, shipped in full (SHIPPED).
-    order(st, -9, "SO-1001", "Northwind Supply", [("WID-100", 40)], priority="MED", requested=-4, preferred="NJ-01")
+    order(st, -9, "SO-1001", "Sai Motors Pune", [("BRK-100", 40)], priority="MED", requested=-4, preferred="MH-01")
     # S2 Two lines from different locations, then partly shipped (FULFILLING with a released, unshipped shipment).
-    order(st, -9, "SO-1002", "Summit Hardware", [("WID-100", 60, "TX-01"), ("BRK-800", 25, "TX-01")],
+    order(st, -9, "SO-1002", "Shree Ganesh Auto Parts", [("BRK-100", 60, "TN-01"), ("SHK-800", 25, "TN-01")],
           priority="HIGH", requested=1)
-    # S3 GAD contention: HIGH takes the on-hand stock first.
-    order(st, -9, "SO-1003", "Harbor Medical Systems", [("GAD-200", 30)], priority="HIGH", requested=3)
-    # S4 GAD: MED order spans on hand + PO-GAD-2001 (INBOUND, BACKORDERED). Slips on D-1 when SO-1040 arrives.
-    order(st, -8, "SO-1004", "Bluefin Marine", [("GAD-200", 50)], priority="MED", requested=7)
-    # S5 GAD: LOW order covered by the second receipt (INBOUND, later date).
-    order(st, -8, "SO-1005", "Lakeside Labs", [("GAD-200", 70)], priority="LOW", requested=20)
-    # S6 SNS: depends on PO-SNS-3001; requested before the delayed ETA (INBOUND_DELAYED, PROMISE_SLIPPED, LATE_VS_REQUESTED).
-    order(st, -8, "SO-1006", "Atlas Robotics", [("SNS-300", 40)], priority="MED", requested=4, preferred="NJ-01")
-    # S7 SNS HIGH: 5 on hand at TX is not enough; the rest waits on the delayed inbound (HIGH_PRI_NOT_ON_HAND).
-    order(st, -8, "SO-1007", "Harbor Medical Systems", [("SNS-300", 30, "NJ-01")], priority="HIGH", requested=5)
-    # S8 CBL HIGH: 20 on hand + 40 from an overdue receipt (RECEIPT_OVERDUE, INBOUND_DELAYED, HIGH_PRI_NOT_ON_HAND).
-    order(st, -7, "SO-1008", "Keystone Facilities", [("CBL-400", 60)], priority="HIGH", requested=1)
-    # S9 MTR: no stock or inbound, lead time 21d (ESTIMATED_LEAD_TIME) and late vs requested.
-    order(st, -7, "SO-1009", "Atlas Robotics", [("MTR-500", 12)], priority="MED", requested=10, preferred="CA-01")
-    # S10 VLV: no supply and no lead time (UNPROMISABLE). HIGH, so also HIGH_PRI_NOT_ON_HAND.
-    order(st, -7, "SO-1010", "Cedar & Pine Builders", [("VLV-600", 25)], priority="HIGH", requested=6)
-    # S11 PMP: pegged to PO-PMP-7001, which is canceled on D-2 (INBOUND_CANCELED, PROMISE_SLIPPED).
-    order(st, -7, "SO-1011", "Summit Hardware", [("PMP-700", 30)], priority="MED", requested=8)
-    # S12 PMP: 60 > all inbound (90 - 30 above, then 40 after the cancel) -> part estimated from lead time.
-    order(st, -7, "SO-1012", "Keystone Facilities", [("PMP-700", 45)], priority="LOW")
-    # S13 BRK: customer wants NJ; NJ only has a receipt in 10 days, TX has 200 today (BACKORDERED with alternatives).
-    order(st, -7, "SO-1013", "Northwind Supply", [("BRK-800", 30)], priority="MED", requested=4, preferred="NJ-01")
-    # S14 FLT: 10 on hand + receipt in 8 days; planner overrides to an earlier date (OVERRIDE_UNSUPPORTED).
-    order(st, -6, "SO-1014", "Bluefin Marine", [("FLT-900", 40)], priority="MED", requested=3)
-    # S15 FLT: override LATER than computed, a supported customer-requested hold (no exception).
-    order(st, -6, "SO-1015", "Lakeside Labs", [("FLT-900", 5)], priority="LOW", requested=16)
+    # S3 ALT contention: HIGH takes the on-hand stock first.
+    order(st, -9, "SO-1003", "Metro Ambulance Fleet", [("ALT-200", 30)], priority="HIGH", requested=3)
+    # S4 ALT: MED order spans on hand + PO-ALT-2001 (INBOUND, BACKORDERED). Slips on D-1 when SO-1040 arrives.
+    order(st, -8, "SO-1004", "Coastal Auto Care", [("ALT-200", 50)], priority="MED", requested=7)
+    # S5 ALT: LOW order covered by the second receipt (INBOUND, later date).
+    order(st, -8, "SO-1005", "Lakshmi Auto Garage", [("ALT-200", 70)], priority="LOW", requested=20)
+    # S6 O2S: depends on PO-O2S-3001; requested before the delayed ETA (INBOUND_DELAYED, PROMISE_SLIPPED, LATE_VS_REQUESTED).
+    order(st, -8, "SO-1006", "Capital Motors Gurugram", [("O2S-300", 40)], priority="MED", requested=4, preferred="MH-01")
+    # S7 O2S HIGH: 5 on hand at TN is not enough; the rest waits on the delayed inbound (HIGH_PRI_NOT_ON_HAND).
+    order(st, -8, "SO-1007", "Metro Ambulance Fleet", [("O2S-300", 30, "MH-01")], priority="HIGH", requested=5)
+    # S8 WHN HIGH: 20 on hand + 40 from an overdue receipt (RECEIPT_OVERDUE, INBOUND_DELAYED, HIGH_PRI_NOT_ON_HAND).
+    order(st, -7, "SO-1008", "Deccan Transport Co.", [("WHN-400", 60)], priority="HIGH", requested=1)
+    # S9 ECU: no stock or inbound, lead time 21d (ESTIMATED_LEAD_TIME) and late vs requested.
+    order(st, -7, "SO-1009", "Capital Motors Gurugram", [("ECU-500", 12)], priority="MED", requested=10, preferred="DL-01")
+    # S10 TCV: no supply and no lead time (UNPROMISABLE). HIGH, so also HIGH_PRI_NOT_ON_HAND.
+    order(st, -7, "SO-1010", "Highway Fleet Services", [("TCV-600", 25)], priority="HIGH", requested=6)
+    # S11 WPM: pegged to PO-WPM-7001, which is canceled on D-2 (INBOUND_CANCELED, PROMISE_SLIPPED).
+    order(st, -7, "SO-1011", "Shree Ganesh Auto Parts", [("WPM-700", 30)], priority="MED", requested=8)
+    # S12 WPM: 60 > all inbound (90 - 30 above, then 40 after the cancel) -> part estimated from lead time.
+    order(st, -7, "SO-1012", "Deccan Transport Co.", [("WPM-700", 45)], priority="LOW")
+    # S13 SHK: customer wants MH; MH only has a receipt in 10 days, TN has 200 today (BACKORDERED with alternatives).
+    order(st, -7, "SO-1013", "Sai Motors Pune", [("SHK-800", 30)], priority="MED", requested=4, preferred="MH-01")
+    # S14 OFL: 10 on hand + receipt in 8 days; planner overrides to an earlier date (OVERRIDE_UNSUPPORTED).
+    order(st, -6, "SO-1014", "Coastal Auto Care", [("OFL-900", 40)], priority="MED", requested=3)
+    # S15 OFL: override LATER than computed, a supported customer-requested hold (no exception).
+    order(st, -6, "SO-1015", "Lakshmi Auto Garage", [("OFL-900", 5)], priority="LOW", requested=16)
     # S16 Mixed order, several SKUs and bases on one order: header promise is the latest line.
-    order(st, -6, "SO-1016", "Cedar & Pine Builders",
-          [("WID-100", 20), ("GAD-200", 10), ("MTR-500", 4)], priority="LOW", requested=14)
-    # S17 To be canceled on D0 (releases its WID stock).
-    order(st, -6, "SO-1017", "Keystone Facilities", [("WID-100", 35)], priority="LOW", requested=9)
+    order(st, -6, "SO-1016", "Highway Fleet Services",
+          [("BRK-100", 20), ("ALT-200", 10), ("ECU-500", 4)], priority="LOW", requested=14)
+    # S17 To be canceled on D0 (releases its BRK stock).
+    order(st, -6, "SO-1017", "Deccan Transport Co.", [("BRK-100", 35)], priority="LOW", requested=9)
     # S18 Requested date already passed but only promised today (LATE_VS_REQUESTED on an on-hand order).
-    order(st, -6, "SO-1018", "Bluefin Marine", [("CBL-400", 5)], priority="LOW", requested=-1)
+    order(st, -6, "SO-1018", "Coastal Auto Care", [("WHN-400", 5)], priority="LOW", requested=-1)
 
     # ---------------------------------------------------------------- D-6..D-5: supply arrives
-    st.run(-6, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-WID-1001"]))
-    st.run(-5, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-WID-1003"], received_qty=90))
+    st.run(-6, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-BRK-1001"]))
+    st.run(-5, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-BRK-1003"], received_qty=90))
     # A duplicate receive (e.g. scanner retry) is a no-op: idempotent.
-    st.run(-5, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-WID-1003"], received_qty=90))
+    st.run(-5, lambda s, ctx: receipt_svc.receive_receipt(s, ctx, st.receipt["PO-BRK-1003"], received_qty=90))
     release_and_ship(st, -5, "SO-1001", 0, 40)
 
-    # ---------------------------------------------------------------- filler: steady WID-100 business
+    # ---------------------------------------------------------------- filler: steady BRK-100 business
     customers = [c for c, _ in CUSTOMERS]
     for i in range(24):
         day = -9 + i * 9 // 24
         number = f"SO-{1100 + i}"
         pri = rng.choices(["LOW", "MED", "HIGH"], weights=[3, 5, 2])[0]
         qty = rng.randrange(5, 35, 5)
-        loc = rng.choice([None, None, "NJ-01", "TX-01", "CA-01"])
+        loc = rng.choice([None, None, "MH-01", "TN-01", "DL-01"])
         req = rng.randint(1, 14)
-        order(st, day, number, rng.choice(customers), [("WID-100", qty, loc) if loc else ("WID-100", qty)],
+        order(st, day, number, rng.choice(customers), [("BRK-100", qty, loc) if loc else ("BRK-100", qty)],
               priority=pri, requested=req)
         if i % 6 == 0:  # some are already gone
             release_and_ship(st, min(day + 1, 0), number, 0, qty)
 
-    # ---------------------------------------------------------------- D-3: supplier pushes the SNS ETA (system feed)
+    # ---------------------------------------------------------------- D-3: supplier pushes the O2S ETA (system feed)
     def sns_delay(s: Session, ctx: RequestContext) -> None:
-        receipt_svc.apply_external_eta(s, ctx, st.receipt["PO-SNS-3001"], expected_arrival=st.arrival("NJ-01", 9),
+        receipt_svc.apply_external_eta(s, ctx, st.receipt["PO-O2S-3001"], expected_arrival=st.arrival("MH-01", 9),
                                        source_updated_at=ctx.now)
     st.run(-3, sns_delay, system=True)
 
-    # Planner expedites the long-dated GAD receipt a little.
+    # Planner expedites the long-dated ALT receipt a little.
     def gad_expedite(s: Session, ctx: RequestContext) -> None:
-        r = s.get(Receipt, st.receipt["PO-GAD-2002"])
-        receipt_svc.expedite_receipt(s, ctx, r.id, new_arrival=st.arrival("NJ-01", 10),
+        r = s.get(Receipt, st.receipt["PO-ALT-2002"])
+        receipt_svc.expedite_receipt(s, ctx, r.id, new_arrival=st.arrival("MH-01", 10),
                                      reason="Paid for air freight on half the PO", expected_version=r.version)
     st.run(-3, gad_expedite)
 
-    # ---------------------------------------------------------------- D-2: PMP supplier cancels
+    # ---------------------------------------------------------------- D-2: WPM supplier cancels
     def pmp_cancel(s: Session, ctx: RequestContext) -> None:
-        receipt_svc.cancel_receipt(s, ctx, st.receipt["PO-PMP-7001"], reason="Supplier capacity shortfall; PO withdrawn")
+        receipt_svc.cancel_receipt(s, ctx, st.receipt["PO-WPM-7001"], reason="Supplier capacity shortfall; PO withdrawn")
     st.run(-2, pmp_cancel)
 
     # ---------------------------------------------------------------- D-1: priority contention and planner actions
-    # S19 A new HIGH GAD order outranks SO-1004 and SO-1005: SO-1004 moves from PO-GAD-2001 to the later
-    # PO-GAD-2002 and SO-1005 falls back to the 28-day lead time (both PROMISE_SLIPPED).
-    order(st, -1, "SO-1040", "Harbor Medical Systems", [("GAD-200", 70)], priority="HIGH", requested=2)
+    # S19 A new HIGH ALT order outranks SO-1004 and SO-1005: SO-1004 moves from PO-ALT-2001 to the later
+    # PO-ALT-2002 and SO-1005 falls back to the 28-day lead time (both PROMISE_SLIPPED).
+    order(st, -1, "SO-1040", "Metro Ambulance Fleet", [("ALT-200", 70)], priority="HIGH", requested=2)
 
     # SO-1002 starts shipping: line 1 shipped in part, line 2 released and waiting for the truck.
     release_and_ship(st, -1, "SO-1002", 0, 40)
@@ -335,11 +343,11 @@ def build(st: Story) -> None:
                                  reason="Customer asked us to hold until their site is ready", expected_version=_version(s, oid))
     st.run(-1, overrides)
 
-    stock(st, -1, "WID-100", "NJ-01", -5, "Cycle count: 5 units damaged")
+    stock(st, -1, "BRK-100", "MH-01", -5, "Cycle count: 5 units damaged")
 
     # ---------------------------------------------------------------- D0: today
     # Overnight replan of every SKU: picks up what only the passage of time changed, such as
-    # PO-CBL-4001 becoming overdue. Anything that slips only because a day passed is not reported.
+    # PO-WHN-4001 becoming overdue. Anything that slips only because a day passed is not reported.
     def nightly(s: Session, ctx: RequestContext) -> None:
         ids = sorted(st.sku.values())
         lock_skus(s, ids)
@@ -353,8 +361,8 @@ def build(st: Story) -> None:
     st.run(0, cancel_1017)
 
     # S21 Drafts: not planned, hold no stock.
-    order(st, 0, "SO-1050", "Harbor Medical Systems", [("GAD-200", 20), ("SNS-300", 10)], priority="HIGH", requested=6, confirm=False)
-    order(st, 0, "SO-1051", "Lakeside Labs", [("WID-100", 15)], priority="LOW", confirm=False)
+    order(st, 0, "SO-1050", "Metro Ambulance Fleet", [("ALT-200", 20), ("O2S-300", 10)], priority="HIGH", requested=6, confirm=False)
+    order(st, 0, "SO-1051", "Lakshmi Auto Garage", [("BRK-100", 15)], priority="LOW", confirm=False)
 
     # Exception workflow states: one acknowledged, one resolved.
     ack = exception_id(st, "SO-1008", "RECEIPT_OVERDUE")

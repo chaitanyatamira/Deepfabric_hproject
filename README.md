@@ -202,7 +202,7 @@ Two features, built on one rule: **the model proposes, the planner decides, the 
 act.** The model never touches the database. Details: [docs/AI.md](docs/AI.md).
 
 **1. Planner note → structured update** (AI assistant page). Paste a supplier email or planner note,
-e.g. *"PO-WID-1002 to Texas is a week late; for SO-1003 ship what we have now."* The model returns the
+e.g. *"PO-BRK-1002 to Chennai is a week late; for SO-1003 ship what we have now."* The model returns the
 records it refers to, with a confidence for each, and proposed actions: delay, expedite or cancel a
 receipt, reassign a line, split a shipment, or override a promise. The planner ticks actions,
 previews the resulting promises, and applies or discards.

@@ -88,17 +88,17 @@ def test_filler_orders_are_clean_and_partly_shipped(seeded):
 def test_supply_side_scenarios(seeded):
     with seeded() as s:
         r = {x.receipt_number: x for x in s.scalars(select(Receipt))}
-        assert r["PO-WID-1001"].status == "RECEIVED" and r["PO-WID-1001"].received_qty == 200
-        assert r["PO-WID-1003"].received_qty == 90  # short receipt; the duplicate receive was a no-op
+        assert r["PO-BRK-1001"].status == "RECEIVED" and r["PO-BRK-1001"].received_qty == 200
+        assert r["PO-BRK-1003"].received_qty == 90  # short receipt; the duplicate receive was a no-op
         ledger = s.scalars(select(InventoryLedger).where(InventoryLedger.source_type == "RECEIPT")).all()
         assert sorted(e.delta for e in ledger) == [90, 200]
-        assert r["PO-PMP-7001"].status == "CANCELED"
-        assert r["PO-SNS-3001"].expected_arrival_time > r["PO-SNS-3001"].original_expected_arrival  # delayed
-        assert r["PO-GAD-2002"].expected_arrival_time < r["PO-GAD-2002"].original_expected_arrival  # expedited
+        assert r["PO-WPM-7001"].status == "CANCELED"
+        assert r["PO-O2S-3001"].expected_arrival_time > r["PO-O2S-3001"].original_expected_arrival  # delayed
+        assert r["PO-ALT-2002"].expected_arrival_time < r["PO-ALT-2002"].original_expected_arrival  # expedited
 
-        bracket = s.scalar(select(ExceptionRow).join(Order).where(
+        shocks = s.scalar(select(ExceptionRow).join(Order).where(
             Order.order_number == "SO-1013", ExceptionRow.type == "BACKORDERED"))
-        assert [a["code"] for a in bracket.details["alternatives"]] == ["TX-01"]
+        assert [a["code"] for a in shocks.details["alternatives"]] == ["TN-01"]
 
         assert s.scalar(select(Sku.is_active).where(Sku.sku_code == "GSK-010")) is False
         released = s.scalars(select(Shipment).where(Shipment.status == "RELEASED")).all()

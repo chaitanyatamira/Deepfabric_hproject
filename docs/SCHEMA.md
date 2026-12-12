@@ -134,8 +134,8 @@ There is no `version`: the app has no screen that edits users. Actions the **sys
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | PK | |
-| `code` | text, UNIQUE | Short code, e.g. `NJ-01`. Also the **last tie-breaker** when two locations are equally good (RULES §4.5) |
-| `name` | text | e.g. `Newark DC` |
+| `code` | text, UNIQUE | Short code, e.g. `MH-01`. Also the **last tie-breaker** when two locations are equally good (RULES §4.5) |
+| `name` | text | e.g. `Pune DC (Chakan)` |
 | `timezone` | text, NULL | e.g. `America/Chicago`. Decides what "today" means here and turns UTC times into local dates. Empty = `DEFAULT_TZ` (RULES §2, EC-A15/A16) |
 | `handling_days` | number ≥ 0 | Days to pick and pack. Added to every promise from here (RULES §2.5) |
 | `is_active` | true/false | The engine skips an inactive location, unless a line, order or customer explicitly prefers it (RULES §4.5) |
@@ -161,8 +161,8 @@ product happen one at a time.
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | PK | |
-| `sku_code` | text, UNIQUE | e.g. `WID-100` |
-| `name` | text | e.g. `Standard Widget` |
+| `sku_code` | text, UNIQUE | e.g. `BRK-100` |
+| `name` | text | e.g. `Brake pad set, front` |
 | `uom` | text, NULL | Unit of measure, e.g. `ea`. Display only; there is no unit conversion |
 | `lead_time_days` | number, NULL | How long the supplier takes. Used to **estimate** a date when no stock or inbound covers an order. Empty = the line is `UNPROMISABLE` (RULES §4.6) |
 | `is_active` | true/false | A label: inactive SKUs are hidden from the SKU list unless "Show inactive" is ticked. Open orders for it are still planned |
@@ -224,7 +224,7 @@ the same moment, the database rejects the second (EC-R01, EC-R02, EC-O14).
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | PK | |
-| `receipt_number` | text, UNIQUE | e.g. `PO-SNS-3001` |
+| `receipt_number` | text, UNIQUE | e.g. `PO-O2S-3001` |
 | `sku_id`, `location_id` | FK | What is coming and where. Can't be changed later: cancel and create a new receipt instead |
 | `quantity` | number > 0 | Units expected |
 | `status` | ENUM(`PLANNED`, `IN_TRANSIT`, `RECEIVED`, `CANCELED`) | Only `PLANNED` and `IN_TRANSIT` count as future supply (RULES §5) |
@@ -246,7 +246,7 @@ The database checks that `received_qty`/`received_at` are filled **only** when t
 #### 4.8 `receipt_history`: every change to a receipt
 
 **One row = one thing that happened to a receipt**: created, edited, expedited, status changed or
-updated by the vendor feed. Only ever added to. It powers timeline entries like "PO-SNS-3001 slipped
+updated by the vendor feed. Only ever added to. It powers timeline entries like "PO-O2S-3001 slipped
 Dec 13 → Dec 20".
 
 | Column | Type | Meaning |
@@ -333,7 +333,7 @@ was ordered (EC-O06, EC-O15).
 | `backordered_qty` | generated | `pegged + short`: not shippable today |
 | `promised_date` | date, NULL | The date the engine calculated. Empty when it can't promise |
 | `promise_basis` | ENUM(`ON_HAND`, `INBOUND`, `ESTIMATED_LEAD_TIME`, `UNPROMISABLE`), NULL | Where the date came from (RULES §4.6) |
-| `promise_reason` | text, NULL | The sentence shown by **Why?**, e.g. "Waiting for inbound R-104 (IN_TRANSIT) arriving 2026-12-14 at NJ-01" |
+| `promise_reason` | text, NULL | The sentence shown by **Why?**, e.g. "Waiting for inbound R-104 (IN_TRANSIT) arriving 2026-12-14 at MH-01" |
 | `plan_version` | number, NULL | The SKU `plan_version` that last changed this line |
 | `planned_at` | UTC time, NULL | When that happened |
 
@@ -411,7 +411,7 @@ receipt, so rerunning the engine can't create duplicates (EC-A11).
 
 **Reproducible:** these rows can be rebuilt at any time from `inventory_balances`, `receipts`,
 `orders` and `order_lines`. The engine compares its new plan with these rows and writes only the
-differences (EC-A12). An index on `receipt_id` answers "which lines depend on PO-SNS-3001?" when a
+differences (EC-A12). An index on `receipt_id` answers "which lines depend on PO-O2S-3001?" when a
 receipt is delayed or canceled (EC-R09, EC-R14).
 
 ---

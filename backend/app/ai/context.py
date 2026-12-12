@@ -36,7 +36,7 @@ PLANNED_ORDER = ("CONFIRMED", "FULFILLING")
 MAX_NOTE_ORDERS = 300
 MAX_NOTE_RECEIPTS = 300
 
-# Anything that looks like a business identifier: PO-WID-1001, SO-1003, NJ-01, WID-100.
+# Anything that looks like a business identifier: PO-BRK-1001, SO-1003, PUN-01, BRK-100.
 IDENT = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b")
 
 
