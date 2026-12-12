@@ -1,3 +1,4 @@
+
 # Order Promising & Inventory Control Tower
 
 A planner's tool for promising ship dates against on-hand stock and inbound supply, and acting when
@@ -19,6 +20,8 @@ reviews and confirms them before anything changes.
 ---
 
 ## Quick start
+
+https://github.com/user-attachments/assets/12c5fbab-e7ba-45e9-95df-3935e27cfd53
 
 Requires Docker, Python 3.11+ and Node 20.19+ (or 22.12+). Commands are for Windows; on macOS/Linux use
 `.venv/bin/...` instead of `.venv\Scripts\...`.
